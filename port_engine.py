@@ -608,6 +608,17 @@ class PortEngine:
             if cat_purged > 0:
                 Logger.info(f"  [-] Debloated {cat_purged} targets from category '{cat}'")
 
+        # Disable incompatible Qualcomm HAL services from Snapdragon 8 Gen 2 / donor system_ext
+        for qcc_rc in [
+            sys_root / "system_ext/etc/init/vendor.qti.hardware.qccsyshal@1.2-service.rc",
+            sys_root / "system_ext/etc/init/vendor.qti.qccsyshal_aidl-service.rc",
+            self.fs_dir / "system_ext/system_ext/etc/init/vendor.qti.hardware.qccsyshal@1.2-service.rc",
+            self.fs_dir / "system_ext/system_ext/etc/init/vendor.qti.qccsyshal_aidl-service.rc",
+        ]:
+            if qcc_rc.exists():
+                qcc_rc.unlink(missing_ok=True)
+                Logger.info(f"  [-] Removed incompatible Qualcomm service init script: {qcc_rc.name}")
+
         # Remove Fold 5 RRO overlay so Fold 3 RRO overlay takes precedence
         q5q_rro = prod_root / "overlay/framework-res__q5qxxx__auto_generated_rro_product.apk"
         if q5q_rro.exists():
@@ -1106,6 +1117,38 @@ class PortEngine:
                 shutil.copy2(emoji_font, font_dir / "NotoColorEmoji.ttf")
                 shutil.copy2(emoji_font, font_dir / "SamsungColorEmoji.ttf")
                 Logger.success("Emoji fonts injected successfully.")
+
+        # 10b. Patch SDHMS (SamsungDeviceHealthManagerService) to silence SSRM warning popup
+        sdhms_apk = sys_root / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
+        if sdhms_apk.exists():
+            try:
+                import io, zipfile, zlib, hashlib
+                with open(sdhms_apk, "rb") as f:
+                    apk_bytes = f.read()
+                zin = zipfile.ZipFile(io.BytesIO(apk_bytes))
+                dex_bytes = bytearray(zin.read("classes.dex"))
+                # Method Lo5/s0;->J showAlert starts at code_off 0x12cf88 (insns at 0x12cf98)
+                code_off = 0x12cf88 + 16
+                if code_off + 2 <= len(dex_bytes) and dex_bytes[code_off:code_off+2] == b"\x38\x01":
+                    dex_bytes[code_off] = 0x0e      # return-void
+                    dex_bytes[code_off + 1] = 0x00
+                    sig = hashlib.sha1(dex_bytes[32:]).digest()
+                    dex_bytes[12:32] = sig
+                    chk = zlib.adler32(dex_bytes[12:]) & 0xffffffff
+                    dex_bytes[8:12] = struct.pack("<I", chk)
+
+                    out_buf = io.BytesIO()
+                    with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                        for item in zin.infolist():
+                            if item.filename == "classes.dex":
+                                zout.writestr(item, dex_bytes)
+                            else:
+                                zout.writestr(item, zin.read(item.filename))
+                    with open(sdhms_apk, "wb") as f:
+                        f.write(out_buf.getvalue())
+                    Logger.success("  [-] Patched SamsungDeviceHealthManagerService.apk: Suppressed SSRM debug dialog popup")
+            except Exception as e:
+                Logger.warn(f"Failed to patch SDHMS apk: {e}")
 
         # 11. macOS Artifact Sanitization
         Logger.info("Sanitizing macOS artifacts (.DS_Store, ._*) across filesystem trees...")

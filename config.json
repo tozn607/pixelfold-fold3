@@ -24,6 +24,13 @@
   },
   "debloat": {
     "telemetry": [
+      "system/system/system_ext/app/QCC",
+      "system_ext/app/QCC",
+      "system/system/system_ext/priv-app/com.qualcomm.location",
+      "system_ext/priv-app/com.qualcomm.location",
+      "system/system/system_ext/etc/permissions/com.qualcomm.location.xml",
+      "system/system/system_ext/etc/permissions/privapp-permissions-com.qualcomm.location.xml",
+      "system/system/system_ext/etc/permissions/com.qti.qcc.vendor_qcc.xml",
       "system/system/priv-app/DiagMonAgent*",
       "system/system/priv-app/knoxanalyticsagent",
       "system/system/priv-app/DeviceDiagnostics",
