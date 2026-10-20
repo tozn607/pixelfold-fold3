@@ -1024,9 +1024,17 @@ class PortEngine:
                 init_text = init_text.replace(
                     "    exec_start bpfloader\n",
                     "    exec_start bpfloader\n"
+                    "    setprop bpf.progs_loaded 1\n"
                     "    chmod 1777 /sys/fs/bpf/net_shared\n"
                     "    chmod 1777 /sys/fs/bpf/netd_shared\n"
                     "    chown root system /sys/fs/bpf/netd_shared\n", 1)
+
+            # Ensure on bpf-progs-loaded also sets bpf.progs_loaded property to unblock lmkd
+            if "on bpf-progs-loaded\n    setprop bpf.progs_loaded 1" not in init_text:
+                init_text = init_text.replace(
+                    "on bpf-progs-loaded\n",
+                    "on bpf-progs-loaded\n"
+                    "    setprop bpf.progs_loaded 1\n", 1)
 
             with open(main_init_rc, "w", encoding="utf-8") as f:
                 f.write(init_text)
