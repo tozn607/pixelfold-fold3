@@ -50,7 +50,6 @@
     "knox": [
       "system/system/priv-app/KLMSAgent",
       "system/system/priv-app/SecurityLogAgent",
-      "system/system/priv-app/KnoxGuard",
       "system/system/priv-app/KnoxCustom",
       "system/system/priv-app/KnoxVpnPaxService",
       "system/system/priv-app/ContainerAgent*",
