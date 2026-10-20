@@ -1280,9 +1280,12 @@ class PortEngine:
 
         Logger.info(f"Repacking partition '{part_name}' with mkfs.erofs (with SELinux contexts & fs_config)...")
 
+        # Vendor uses standard lz4 compression to prevent mkfs.erofs macOS segfault on certain binary blobs
+        comp_algo = "lz4" if part_name == "vendor" else "lz4hc"
+
         cmd = [
             str(MKFS_EROFS_BIN),
-            "-z", "lz4hc",
+            "-z", comp_algo,
             "--exclude-regex=(\\.DS_Store|\\._.*)",
         ]
         # System-as-Root is mounted at '/', whereas product/vendor/odm are mounted at '/<part_name>'
