@@ -864,31 +864,34 @@ class PortEngine:
         if perfmond_rc.exists():
             self.patch_file_content(perfmond_rc, r'^\s*critical\s*$', '# critical (disabled for ROM port stability)')
 
-        # Patch netd binary to bypass libnetd_updatable_init abort and Controllers::init exit aborts
+        # Restore clean netd binary if corrupted by earlier experimental patches
         netd_bin = sys_root / "system/bin/netd"
         if netd_bin.exists():
             with open(netd_bin, "rb") as f:
                 netd_data = bytearray(f.read())
 
-            # 1. Bypass libnetd_updatable_init:
-            # At 0x95918: mov w0, #0; ret (00 00 80 52 c0 03 5f d6)
-            if len(netd_data) > 0x95920:
-                netd_data[0x95918:0x95920] = bytes.fromhex("00008052c0035fd6")
-            # At 0x959c0: mov w0, #0 (00 00 80 52)
-            if len(netd_data) > 0x959c4:
-                netd_data[0x959c0:0x959c4] = bytes.fromhex("00008052")
-            Logger.success("  [-] Patched netd to bypass libnetd_updatable_init call and abort")
+            # 1. Revert 0x95918-0x95920 if corrupted:
+            # Original: 24 94 01 14 (b libnetd_updatable_init@plt) 55 03 00 d0 (adrp x21, 0xff000)
+            if len(netd_data) > 0x95920 and netd_data[0x95918:0x95920] == bytes.fromhex("00008052c0035fd6"):
+                netd_data[0x95918:0x95920] = bytes.fromhex("24940114550300d0")
+                Logger.success("  [-] Reverted netd at 0x95918 to clean original branch and adrp instructions")
 
-            # 2. In Controllers::init, bypass exit(1/2/3/4) calls on failed iptables/BandwidthController
-            for patch_off, branch_code in [
-                (0xae638, bytes.fromhex("c2ffff17")),  # b 0xae540
-                (0xae660, bytes.fromhex("b8ffff17")),  # b 0xae540
-                (0xae688, bytes.fromhex("aeffff17")),  # b 0xae540
-                (0xae6cc, bytes.fromhex("9dffff17")),  # b 0xae540
+            # 2. Revert 0x959c0 if corrupted:
+            # Original: fa 93 01 94 (bl libnetd_updatable_init@plt)
+            if len(netd_data) > 0x959c4 and netd_data[0x959c0:0x959c4] == bytes.fromhex("00008052"):
+                netd_data[0x959c0:0x959c4] = bytes.fromhex("fa930194")
+                Logger.success("  [-] Reverted netd at 0x959c0 to clean bl libnetd_updatable_init instruction")
+
+            # 3. Revert Controllers::init exit branch overrides if present
+            for patch_off, old_b, clean_b in [
+                (0xae638, bytes.fromhex("c2ffff17"), bytes.fromhex("20008052")),  # mov w0, #1
+                (0xae660, bytes.fromhex("b8ffff17"), bytes.fromhex("40008052")),  # mov w0, #2
+                (0xae688, bytes.fromhex("aeffff17"), bytes.fromhex("60008052")),  # mov w0, #3
+                (0xae6cc, bytes.fromhex("9dffff17"), bytes.fromhex("80008052")),  # mov w0, #4
             ]:
-                if patch_off + 4 <= len(netd_data):
-                    netd_data[patch_off:patch_off+4] = branch_code
-            Logger.success("  [-] Patched netd Controllers::init exit calls to safely return on Linux 5.4")
+                if patch_off + 4 <= len(netd_data) and netd_data[patch_off:patch_off+4] == old_b:
+                    netd_data[patch_off:patch_off+4] = clean_b
+                    Logger.success(f"  [-] Restored clean instruction at 0x{patch_off:x} in netd")
 
             # Restore original bytes at 0x8d714 if corrupted by legacy patch
             if len(netd_data) > 0x8d71c and netd_data[0x8d714:0x8d71c] == b"\x7b\x7a\x01\x94\x1f\x20\x03\xd5":
@@ -956,8 +959,17 @@ class PortEngine:
         tethering_dir = BIN_DIR / "tethering_libs"
         if tethering_dir.exists():
             for lib_f in tethering_dir.glob("*.so"):
-                shutil.copy2(lib_f, sys_root / "system/lib64" / lib_f.name)
-                os.chmod(sys_root / "system/lib64" / lib_f.name, 0o644)
+                dest = sys_root / "system/lib64" / lib_f.name
+                shutil.copy2(lib_f, dest)
+                os.chmod(dest, 0o644)
+                # Patch libnetd_updatable_init in libnetd_updatable.so at 0x13980 to mov w0, #0; ret (00 00 80 52 c0 03 5f d6)
+                if lib_f.name == "libnetd_updatable.so":
+                    with open(dest, "rb") as f:
+                        lnd_data = bytearray(f.read())
+                    if len(lnd_data) > 0x13988:
+                        lnd_data[0x13980:0x13988] = bytes.fromhex("00008052c0035fd6")
+                        with open(dest, "wb") as f:
+                            f.write(lnd_data)
                 Logger.success(f"  [-] Injected standalone {lib_f.name} into /system/lib64 for netd linkage")
 
         # 6b. Patch all .rc files for unencrypted /data compatibility (encryption=Require -> encryption=None)
