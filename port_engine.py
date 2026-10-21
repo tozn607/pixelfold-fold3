@@ -294,8 +294,13 @@ class PortEngine:
 
     def preserve_fold3_hardware_files(self, sys_img, prod_img):
         preserve_dir = self.target_part_dir / "fold3_preserve"
-        if (preserve_dir / "system_ext/apex/com.android.vndk.v30.apex").exists() and (preserve_dir / "system/etc/selinux/mapping/30.0.cil").exists():
-            Logger.info("Fold 3 hardware & VNDK v30 files already preserved.")
+        sdhms_preserved = preserve_dir / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
+        if (
+            (preserve_dir / "system_ext/apex/com.android.vndk.v30.apex").exists()
+            and (preserve_dir / "system/etc/selinux/mapping/30.0.cil").exists()
+            and sdhms_preserved.exists()
+        ):
+            Logger.info("Fold 3 hardware, VNDK v30, and q2q SDHMS files already preserved.")
             return
 
         Logger.info("Extracting essential Fold 3 hardware files (VNDK v30 APEX, RRO overlay, Camera data, HAL libs)...")
@@ -349,6 +354,16 @@ class PortEngine:
             if dst.exists():
                 shutil.rmtree(dst)
             shutil.copytree(gd, dst, symlinks=True)
+
+        # 4b. Fold 3 q2q SamsungDeviceHealthManagerService (contains the q2q SIOP/SSRM policy resources)
+        sdhms_src = f3_sys / "priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
+        if sdhms_src.exists():
+            dst = preserve_dir / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sdhms_src, dst)
+            Logger.success(
+                f"Preserved Fold 3 q2q SDHMS APK ({dst.stat().st_size / (1024**2):.1f} MB, q2q SIOP policy)"
+            )
 
         # 5. Fold 3 Hardware/HIDL/UDC/NFC/Sensor Shared Libraries
         lib_prefixes = (
@@ -785,6 +800,19 @@ class PortEngine:
                         Logger.success(f"  [-] Injected Treble mapping: {part_key}/etc/selinux/mapping/{f.name}")
 
             Logger.success(f"Injected {c1 + c2 + c3} Fold 3 hardware files (including com.android.vndk.v30.apex & q2q RRO).")
+
+            # The Fold 3 q2q SDHMS APK carries the q2q SIOP/SSRM raw policy resources.  The donor q5q APK
+            # ships encrypted q5q assets, which fail to parse on q2q and trigger the "SSRM Warning" popup.
+            # Use the target APK (same Samsung certificate) and drop the donor's stale Android 17 oat so
+            # ART recompiles it from the APK dex on first boot.
+            sdhms_preserved = preserve_dir / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
+            sdhms_root = sys_root / "system/priv-app/SamsungDeviceHealthManagerService"
+            if sdhms_preserved.exists() and sdhms_root.exists():
+                shutil.copy2(sdhms_preserved, sdhms_root / "SamsungDeviceHealthManagerService.apk")
+                sdhms_oat = sdhms_root / "oat"
+                if sdhms_oat.exists():
+                    shutil.rmtree(sdhms_oat)
+                Logger.success("  [-] Installed Fold 3 q2q SDHMS APK (q2q SIOP policy); removed stale donor oat")
         else:
             Logger.warn(f"Preserved Fold 3 directory not found at {preserve_dir}!")
 
@@ -1208,6 +1236,20 @@ class PortEngine:
                 "    wait_for_prop odsign.verification.done 1",
                 "    setprop odsign.verification.done 1"
             )
+
+            # NevaOS: Samsung Rescue Party can persist "persist.sys.emergency_reset=emergency"
+            # across a crash-loop, which makes ActivityTaskManagerService show the "internal
+            # problem" manufacturer dialog during systemReady.  Clear the persisted flag before
+            # system_server reads it, and keep clearing it if something sets it again.
+            if "# NEVA emergency reset cleanup" not in init_text:
+                init_text += (
+                    "\n# NEVA emergency reset cleanup\n"
+                    "on property:persist.sys.emergency_reset=emergency\n"
+                    "    setprop persist.sys.emergency_reset \"\"\n"
+                    "\n# Clear any persisted value loaded from /data before the property trigger exists.\n"
+                    "on init\n"
+                    "    setprop persist.sys.emergency_reset \"\"\n"
+                )
 
             # Inject persistent /cache/neva_boot.log logger service (runs in shell domain after /cache is mounted)
             if "service neva_bootlog" not in init_text:
@@ -1646,37 +1688,8 @@ class PortEngine:
                 shutil.copy2(emoji_font, font_dir / "SamsungColorEmoji.ttf")
                 Logger.success("Emoji fonts injected successfully.")
 
-        # 10b. Patch SDHMS (SamsungDeviceHealthManagerService) to silence SSRM warning popup
-        sdhms_apk = sys_root / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
-        if sdhms_apk.exists():
-            try:
-                import io, zipfile, zlib, hashlib
-                with open(sdhms_apk, "rb") as f:
-                    apk_bytes = f.read()
-                zin = zipfile.ZipFile(io.BytesIO(apk_bytes))
-                dex_bytes = bytearray(zin.read("classes.dex"))
-                # Method Lo5/s0;->J showAlert starts at code_off 0x12cf88 (insns at 0x12cf98)
-                code_off = 0x12cf88 + 16
-                if code_off + 2 <= len(dex_bytes) and dex_bytes[code_off:code_off+2] == b"\x38\x01":
-                    dex_bytes[code_off] = 0x0e      # return-void
-                    dex_bytes[code_off + 1] = 0x00
-                    sig = hashlib.sha1(dex_bytes[32:]).digest()
-                    dex_bytes[12:32] = sig
-                    chk = zlib.adler32(dex_bytes[12:]) & 0xffffffff
-                    dex_bytes[8:12] = struct.pack("<I", chk)
-
-                    out_buf = io.BytesIO()
-                    with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-                        for item in zin.infolist():
-                            if item.filename == "classes.dex":
-                                zout.writestr(item, dex_bytes)
-                            else:
-                                zout.writestr(item, zin.read(item.filename))
-                    with open(sdhms_apk, "wb") as f:
-                        f.write(out_buf.getvalue())
-                    Logger.success("  [-] Patched SamsungDeviceHealthManagerService.apk: Suppressed SSRM debug dialog popup")
-            except Exception as e:
-                Logger.warn(f"Failed to patch SDHMS apk: {e}")
+        # 10b. SDHMS is handled by restoring the Fold 3 q2q APK in the preserved-hardware injection above.
+        # The previous offset-based dex patch was a silent no-op and would have invalidated the APK signature.
 
         # 11. macOS Artifact Sanitization
         Logger.info("Sanitizing macOS artifacts (.DS_Store, ._*) across filesystem trees...")
