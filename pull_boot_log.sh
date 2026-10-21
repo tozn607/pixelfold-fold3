@@ -18,10 +18,30 @@ if adb get-state >/dev/null 2>&1 || adb shell true >/dev/null 2>&1; then
         echo "[+] Found persistent /cache/neva/boot.log! Pulling via fast USB..."
         adb pull /cache/neva/boot.log "${OUT_DIR}/boot.log" >/dev/null 2>&1 || true
         adb pull /cache/neva/props.txt "${OUT_DIR}/props.txt" >/dev/null 2>&1 || true
+        for f in shim-cmp.txt mountinfo.txt apex-lib-after-mount.so; do
+            adb pull "/cache/neva/$f" "${OUT_DIR}/$f" >/dev/null 2>&1 || true
+        done
         
         echo -e "\n--- 1. SYSTEM PROPERTIES SNAPSHOT (/cache/neva/props.txt) ---" >> "$OUT_FILE"
         if [ -f "${OUT_DIR}/props.txt" ]; then
             grep -E 'init\.svc\.|ro\.boot\.|vold\.|apexd\.|keystore\.|odsign\.|sys\.boot|ro\.crypto' "${OUT_DIR}/props.txt" 2>/dev/null | head -n 120 >> "$OUT_FILE"
+        fi
+
+        echo -e "\n--- 1b. RINGBUF SHIM MOUNT VERIFICATION ---" >> "$OUT_FILE"
+        if [ -f "${OUT_DIR}/shim-cmp.txt" ]; then
+            echo "cmp result (0 = shim mounted over APEX lib): $(cat "${OUT_DIR}/shim-cmp.txt")" >> "$OUT_FILE"
+        else
+            echo "shim-cmp.txt missing (mount/exec did not run)" >> "$OUT_FILE"
+        fi
+        if [ -f "${OUT_DIR}/mountinfo.txt" ]; then
+            grep -E 'libservice-connectivity|libneva-ringbuf' "${OUT_DIR}/mountinfo.txt" >> "$OUT_FILE" 2>/dev/null || echo "no shim mount entry in mountinfo" >> "$OUT_FILE"
+        else
+            echo "mountinfo.txt missing" >> "$OUT_FILE"
+        fi
+        if [ -f "${OUT_DIR}/apex-lib-after-mount.so" ]; then
+            echo "apex-lib-after-mount.so: $(wc -c < "${OUT_DIR}/apex-lib-after-mount.so") bytes, sha256 $(shasum -a 256 "${OUT_DIR}/apex-lib-after-mount.so" | cut -c1-32)" >> "$OUT_FILE"
+        else
+            echo "apex-lib-after-mount.so missing" >> "$OUT_FILE"
         fi
 
         echo -e "\n--- 2. FATAL CRASHES & ERRORS IN boot.log ---" >> "$OUT_FILE"
