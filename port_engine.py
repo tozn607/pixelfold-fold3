@@ -47,6 +47,41 @@ SIMG2IMG_BIN = BIN_DIR / "simg2img"
 IMG2SIMG_BIN = BIN_DIR / "img2simg"
 LZ4_BIN = shutil.which("lz4") or BIN_DIR / "lz4"
 
+
+def elf_build_id(source):
+    """Return the GNU build-id (lowercase hex) of an ELF64 little-endian file/bytes, or None."""
+    if isinstance(source, (bytes, bytearray)):
+        data = bytes(source)
+    else:
+        try:
+            with open(source, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+    if len(data) < 0x40 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return None
+    try:
+        e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
+        e_phentsize = struct.unpack_from("<H", data, 0x36)[0]
+        e_phnum = struct.unpack_from("<H", data, 0x38)[0]
+        for i in range(e_phnum):
+            off = e_phoff + i * e_phentsize
+            if struct.unpack_from("<I", data, off)[0] != 4:  # PT_NOTE
+                continue
+            p_offset = struct.unpack_from("<Q", data, off + 8)[0]
+            p_filesz = struct.unpack_from("<Q", data, off + 32)[0]
+            pos, end = p_offset, p_offset + p_filesz
+            while pos + 12 <= end:
+                namesz, descsz, ntype = struct.unpack_from("<III", data, pos)
+                desc_off = pos + 12 + ((namesz + 3) & ~3)
+                if ntype == 3:  # NT_GNU_BUILD_ID
+                    return data[desc_off:desc_off + descsz].hex()
+                pos = desc_off + ((descsz + 3) & ~3)
+    except (struct.error, IndexError):
+        return None
+    return None
+
+
 class Logger:
     HEADER = '\033[95m'
     BLUE = '\033[94m'
@@ -896,6 +931,53 @@ class PortEngine:
             # Restore original bytes at 0x8d714 if corrupted by legacy patch
             if len(netd_data) > 0x8d71c and netd_data[0x8d714:0x8d71c] == b"\x7b\x7a\x01\x94\x1f\x20\x03\xd5":
                 netd_data[0x8d714:0x8d71c] = bytes.fromhex("4a55e1f2ebf301b2")
+
+            # Stub the 8 Samsung controller initMaps() routines. The target 5.4 kernel
+            # cannot support the BPF ringbuf/timer maps these controllers require, and
+            # bpffake cannot provide the exact map geometries, so sem* controllers abort
+            # netd inside BpfMapRO::abortOnMismatch. Each routine uses the sret convention
+            # (x8 = &netdutils::Status); return EOPNOTSUPP with a zeroed message so
+            # Controllers::init() logs the failure and continues instead of aborting.
+            #
+            # Stub: stp xzr,xzr,[x8] ; stp xzr,xzr,[x8,#16] ; mov w9,#95 ; str w9,[x8]
+            #       mov w0,#95 ; ret
+            netd_stub = bytes.fromhex("1f7d00a91f7d01a9e90b8052090100b9e00b8052c0035fd6")
+            paciasp = bytes.fromhex("3f2303d5")
+            expected_netd_build_id = "2b369729fa569cf03415245cc199fd51"
+            samsung_initmaps = {
+                0xbd6fc: "SemApeController::initMaps",
+                0x4aa24: "L4sController::initMaps",
+                0x5171c: "SmartHotspotMbbController::initMaps",
+                0xe3fb8: "TsmController::initMaps",
+                0xe3004: "EtsmController::initMaps",
+                0xeae10: "DnsEventController::initMaps",
+                0xedb08: "NetworkBlockController::initMaps",
+                0xc1214: "TosMarkerController::initMaps",
+            }
+            actual_build_id = elf_build_id(netd_data)
+            if actual_build_id and actual_build_id != expected_netd_build_id:
+                Logger.warning(
+                    f"  [!] netd BuildId {actual_build_id} != expected {expected_netd_build_id}; "
+                    "skipping Samsung initMaps stubs (offsets are build-specific)"
+                )
+            elif not actual_build_id:
+                Logger.warning("  [!] Could not read netd BuildId; skipping Samsung initMaps stubs")
+            else:
+                stubbed = 0
+                for stub_off, stub_name in samsung_initmaps.items():
+                    if stub_off + len(netd_stub) > len(netd_data):
+                        Logger.warning(f"  [!] netd stub offset 0x{stub_off:x} out of range, skipping")
+                        continue
+                    if netd_data[stub_off:stub_off+4] != paciasp and netd_data[stub_off:stub_off+len(netd_stub)] != netd_stub:
+                        Logger.warning(f"  [!] netd {stub_name} at 0x{stub_off:x} does not start with paciasp, skipping")
+                        continue
+                    if netd_data[stub_off:stub_off+len(netd_stub)] == netd_stub:
+                        stubbed += 1
+                        continue
+                    netd_data[stub_off:stub_off+len(netd_stub)] = netd_stub
+                    stubbed += 1
+                if stubbed:
+                    Logger.success(f"  [-] Stubbed {stubbed}/8 Samsung controller initMaps routines in netd (EOPNOTSUPP)")
 
             with open(netd_bin, "wb") as f:
                 f.write(netd_data)
