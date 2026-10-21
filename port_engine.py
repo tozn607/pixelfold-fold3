@@ -1411,9 +1411,13 @@ class PortEngine:
 
         t0 = time.time()
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # On macOS, mkfs.erofs cleanly writes 'Build completed.' before a harmless teardown free() abort (SIGABRT 134)
         if res.returncode != 0:
-            Logger.error(f"mkfs.erofs failed for '{part_name}' (exit {res.returncode}):\n{res.stderr or res.stdout}")
-            sys.exit(1)
+            if "Build completed." in res.stdout and out_img.exists() and out_img.stat().st_size > 0:
+                Logger.warn(f"mkfs.erofs for '{part_name}' had macOS cleanup exit ({res.returncode}), but image build completed successfully.")
+            else:
+                Logger.error(f"mkfs.erofs failed for '{part_name}' (exit {res.returncode}):\n{res.stderr or res.stdout}")
+                sys.exit(1)
 
         sz_mb = out_img.stat().st_size / (1024**2)
         Logger.success(f"Repacked {part_name}.img successfully ({sz_mb:.1f} MB in {time.time() - t0:.1f}s)")
