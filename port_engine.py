@@ -1210,22 +1210,45 @@ class PortEngine:
         # from nativeGetLocalNetAccessRingbufFd, then bind-mount it over the
         # dm-verity APEX copy before zygote starts.
         (sys_root / "system/etc/init/neva_connectivity.rc").unlink(missing_ok=True)
+        # Never leave a libservice-connectivity.so in /system/lib64: the linker
+        # would load it instead of the APEX copy, losing the tethering namespace
+        # (libnetworkstats.so and friends live in /apex/com.android.tethering/lib64).
+        (sys_root / "system/lib64/libservice-connectivity.so").unlink(missing_ok=True)
         tethering_capex = sys_root / "system/apex/com.google.android.tethering_compressed.apex"
         shim_lib = self._build_ringbuf_shim_lib(tethering_capex)
         if shim_lib is not None:
-            shim_dest = sys_root / "system/lib64/libservice-connectivity.so"
-            with open(shim_dest, "wb") as f:
+            shim_src_disk = sys_root / "system/lib64/libneva-ringbuf-shim.so"
+            with open(shim_src_disk, "wb") as f:
                 f.write(shim_lib)
-            os.chmod(shim_dest, 0o644)
+            os.chmod(shim_src_disk, 0o644)
+            shim_src = "/system/lib64/libneva-ringbuf-shim.so"
+            shim_target = "/apex/com.android.tethering/lib64/libservice-connectivity.so"
+            shim_cmd = f"    mount none {shim_src} {shim_target} bind\n"
+            # Primary: run immediately after apexd activates the APEXes, which is
+            # before late-init triggers zygote-start. Property triggers for the
+            # 'activated' transition proved unreliable on this init build.
+            main_init_rc = sys_root / "system/etc/init/hw/init.rc"
+            if main_init_rc.exists():
+                with open(main_init_rc, "r", encoding="utf-8", errors="ignore") as f:
+                    init_text = f.read()
+                if shim_src not in init_text:
+                    init_text = init_text.replace(
+                        "    wait_for_prop apexd.status activated\n",
+                        "    wait_for_prop apexd.status activated\n" + shim_cmd,
+                        1,
+                    )
+                    with open(main_init_rc, "w", encoding="utf-8") as f:
+                        f.write(init_text)
+            # Fallback: 'ready' property triggers do fire on this init build. A
+            # second bind mount of the same source is harmless if the first worked.
             shim_rc = sys_root / "system/etc/init/neva_apex_ringbuf_shim.rc"
             shim_rc.write_text(
                 "# NEVA: 5.4 kernels cannot create BPF_MAP_TYPE_RINGBUF. The stock\n"
                 "# libservice-connectivity.so LOG(FATAL)s when the netd ringbuf map is\n"
                 "# missing, killing system_server. Overlay a patched copy whose\n"
                 "# nativeGetLocalNetAccessRingbufFd returns an idle eventfd instead.\n"
-                "on property:apexd.status=activated\n"
-                "    mount none /system/lib64/libservice-connectivity.so "
-                "/apex/com.android.tethering/lib64/libservice-connectivity.so bind\n",
+                "on property:apexd.status=ready\n"
+                + shim_cmd,
                 encoding="utf-8",
             )
             os.chmod(shim_rc, 0o644)
