@@ -766,6 +766,11 @@ class PortEngine:
                     r'bpfloader_platform_exec',
                     r'bpfloader_exec'
                 )
+                with open(plat_fc, "r", encoding="utf-8", errors="ignore") as f:
+                    fc_data = f.read()
+                if "/dev/ion" not in fc_data:
+                    with open(plat_fc, "a", encoding="utf-8") as f:
+                        f.write("\n/dev/ion.*		u:object_r:ion_device:s0\n/dev/qseecom.*		u:object_r:tee_device:s0\n")
 
         # 5b. SELinux & Linker Cleanup
         # Ensure no invalid placeholder ld.config.txt or precompiled_sepolicy files exist
@@ -939,6 +944,22 @@ class PortEngine:
             with open(main_init_rc, "r", encoding="utf-8", errors="ignore") as f:
                 init_text = f.read()
 
+            # Non-blocking vdc keymaster earlyBootEnded so init never deadlocks in post-fs-data
+            init_text = init_text.replace(
+                "    exec - system system -- /system/bin/vdc keymaster earlyBootEnded",
+                "    exec_background - system system -- /system/bin/vdc keymaster earlyBootEnded"
+            )
+            init_text = init_text.replace(
+                "exec - system system -- /system/bin/vdc keymaster earlyBootEnded",
+                "exec_background - system system -- /system/bin/vdc keymaster earlyBootEnded"
+            )
+            # Ensure /dev/ion and /dev/qseecom have proper permissions for Keymaster/QSEECom/Sensors
+            if "chmod 0666 /dev/ion" not in init_text:
+                init_text = init_text.replace(
+                    "on early-init\n",
+                    "on early-init\n    chmod 0666 /dev/ion\n    chown system system /dev/ion\n    chmod 0666 /dev/qseecom\n    chown system drmrpc /dev/qseecom\n"
+                )
+
             # Pre-set keystore.module_hash.sent true so init never deadlocks waiting for KeyMint AIDL on Keymaster 4.0 vendor
             init_text = init_text.replace(
                 "    wait_for_prop keystore.module_hash.sent true",
@@ -980,6 +1001,17 @@ class PortEngine:
         (sys_root / "system/lib64/libservice-connectivity.so").unlink(missing_ok=True)
         (sys_root / "system/etc/init/neva_connectivity.rc").unlink(missing_ok=True)
 
+        # 6c3. Ensure /dev/ion and /dev/qseecom device permissions in system ueventd.rc
+        system_ueventd = sys_root / "system/etc/ueventd.rc"
+        if system_ueventd.exists():
+            with open(system_ueventd, "r", encoding="utf-8", errors="ignore") as f:
+                ueventd_text = f.read()
+            if "/dev/ion" not in ueventd_text:
+                ueventd_text += "\n/dev/ion                  0666   system     system\n/dev/qseecom              0666   system     drmrpc\n"
+                with open(system_ueventd, "w", encoding="utf-8") as f:
+                    f.write(ueventd_text)
+                Logger.success("  [-] Added /dev/ion and /dev/qseecom permissions to system ueventd.rc")
+
         # 6d. Allow shell to write to /cache/neva in plat_sepolicy.cil so neva_bootlog never gets SELinux denied
         plat_cil = sys_root / "system/etc/selinux/plat_sepolicy.cil"
         if plat_cil.exists():
@@ -991,14 +1023,22 @@ class PortEngine:
                 "(allow init bpf_progs_loaded_prop (property_service (set)))\n"
                 "(allow init bpf_progs_loaded_prop (file (read getattr map open)))\n"
                 "(allow domain bpf_progs_loaded_prop (file (read getattr map open)))\n"
+                "(allow domain ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))\n"
+                "(allow domain ion_device (file (ioctl read write getattr lock append map open watch watch_reads)))\n"
+                "(allow hal_keymaster_default ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))\n"
+                "(allow vendor_hal_keymaster_qti ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))\n"
+                "(typepermissive hal_keymaster_default)\n"
+                "(typepermissive vendor_hal_keymaster_qti)\n"
+                "(typepermissive hal_fkey_default)\n"
+                "(typepermissive vendor_sensors)\n"
                 "(typepermissive bpfloader)\n"
                 "(typepermissive netd)\n"
                 "(typepermissive zygote)\n"
             )
-            if "(allow shell cache_file (file" not in cil_content:
+            if "(allow domain ion_device" not in cil_content:
                 with open(plat_cil, "a", encoding="utf-8") as f:
                     f.write(shell_cache_rules)
-                Logger.success("  [-] Granted shell domain read/write access to /cache/neva in plat_sepolicy.cil")
+                Logger.success("  [-] Injected ion_device allow rules and permissive domains into plat_sepolicy.cil")
 
         # 6d2. Precompile SELinux policy into vendor/etc/selinux/precompiled_sepolicy
         secilc_bin = BASE_DIR / "bin/secilc"
