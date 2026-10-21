@@ -744,7 +744,7 @@ class PortEngine:
                 )
             Logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid '# 5 4 36 1 0 #' header and bpfloader seclabel")
 
-        # Patch libmeminfo.so static constructor anti-tamper abort
+        # Patch libmeminfo.so static constructor anti-tamper abort and GPU BPF usage aborts
         for meminfo_path in [sys_root / "system/lib64/libmeminfo.so", sys_root / "system/lib/libmeminfo.so"]:
             if meminfo_path.exists():
                 with open(meminfo_path, "rb") as f:
@@ -754,9 +754,33 @@ class PortEngine:
                 pos = so_bytes.find(target_seq)
                 if pos != -1:
                     so_bytes[pos:pos+4] = b"\x01\x00\x00\x14"
-                    with open(meminfo_path, "wb") as f:
-                        f.write(so_bytes)
                     Logger.success(f"  [-] Patched {meminfo_path.name} to bypass netbpf anti-tamper abort check")
+
+                # Patch ReadProcessGpuUsageKb and ReadGpuTotalUsageKb to safely return 0 on Linux 5.4 kernel
+                # without aborting on missing/mismatched GPU BPF maps
+                if "lib64" in str(meminfo_path):
+                    import subprocess
+                    try:
+                        nm_out = subprocess.check_output(["nm", "-gD", str(meminfo_path)], text=True)
+                        syms = {}
+                        for line in nm_out.splitlines():
+                            parts = line.split()
+                            if len(parts) >= 3:
+                                syms[parts[2]] = int(parts[0], 16)
+                        # ReadProcessGpuUsageKb(pid, gpu_id, out): cbz x2, +8; str xzr, [x2]; mov x0, #0; ret
+                        off_proc = syms.get("_ZN7android7meminfo21ReadProcessGpuUsageKbEjjPm")
+                        if off_proc and off_proc + 16 <= len(so_bytes):
+                            so_bytes[off_proc:off_proc+16] = bytes.fromhex("420000b45f0000f9000080d2c0035fd6")
+                        # ReadGpuTotalUsageKb(out): cbz x0, +8; str xzr, [x0]; mov x0, #0; ret
+                        off_tot = syms.get("_ZN7android7meminfo19ReadGpuTotalUsageKbEPm")
+                        if off_tot and off_tot + 16 <= len(so_bytes):
+                            so_bytes[off_tot:off_tot+16] = bytes.fromhex("400000b41f0000f9000080d2c0035fd6")
+                        Logger.success(f"  [-] Patched {meminfo_path.name} GPU BPF usage functions to prevent system_server native abort")
+                    except Exception as e:
+                        Logger.warning(f"  [!] Failed to patch {meminfo_path.name} GPU functions: {e}")
+
+                with open(meminfo_path, "wb") as f:
+                    f.write(so_bytes)
 
         # Disable 'critical' on lmkd and perfmond to prevent fatal init panics
         lmkd_rc = sys_root / "system/etc/init/lmkd.rc"
@@ -1047,9 +1071,44 @@ class PortEngine:
                     "on bpf-progs-loaded\n"
                     "    setprop bpf.progs_loaded 1\n", 1)
 
+            # Ensure /dev/freezer root and subdirectories have permissions for system to thaw/unfreeze processes
+            init_text = init_text.replace(
+                "    chown system system /dev/freezer/cgroup.procs\n",
+                "    chown system system /dev/freezer/cgroup.procs\n"
+                "    chmod 0664 /dev/freezer/cgroup.procs\n"
+                "    chmod 0775 /dev/freezer\n"
+            )
+
             with open(main_init_rc, "w", encoding="utf-8") as f:
                 f.write(init_text)
-            Logger.success("  [-] Injected cgroup v2 sys/app directories, bpfloader bypass, and safe boringssl test into init.rc")
+            Logger.success("  [-] Injected cgroup v2 sys/app directories, bpfloader bypass, safe boringssl test, and freezer permissions into init.rc")
+
+        # 6d. Patch vendor hardware init scripts (init.q2q.rc) for cgroup freezer permissions
+        for q2q_rc in self.fs_dir.glob("vendor/vendor/etc/init/hw/init*.rc"):
+            try:
+                with open(q2q_rc, "r", encoding="utf-8", errors="ignore") as f:
+                    q2q_text = f.read()
+                orig_q2q_text = q2q_text
+                # Ensure /dev/freezer/cgroup.procs and thaw permissions
+                q2q_text = q2q_text.replace(
+                    "    chown system system /dev/freezer\n",
+                    "    chown system system /dev/freezer\n"
+                    "    chown system system /dev/freezer/cgroup.procs\n"
+                    "    chmod 0664 /dev/freezer/cgroup.procs\n"
+                    "    chmod 0775 /dev/freezer\n"
+                )
+                q2q_text = q2q_text.replace(
+                    "    chmod 0644 /dev/freezer/thaw/cgroup.procs\n",
+                    "    chmod 0664 /dev/freezer/thaw/cgroup.procs\n"
+                    "    chmod 0664 /dev/freezer/thaw/tasks\n"
+                    "    chmod 0664 /dev/freezer/thaw/freezer.state\n"
+                )
+                if q2q_text != orig_q2q_text:
+                    with open(q2q_rc, "w", encoding="utf-8") as f:
+                        f.write(q2q_text)
+                    Logger.success(f"  [-] Patched {q2q_rc.relative_to(self.fs_dir)} with freezer thaw permissions")
+            except Exception as e:
+                Logger.warning(f"  [!] Failed to patch {q2q_rc.name}: {e}")
 
 
         # 7. Patch Fstab (Disable Encryption, AVB, Verity, Read-Only - single-line safe!)
