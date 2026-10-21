@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-NEVA Android 16 ROM Porting Engine
+NEVA Android 17 ROM Porting Engine
 Target: Samsung Galaxy Z Fold 3 (SM-F926B)
-Donor : Samsung Galaxy Z Fold 5 (SM-F946B) - Android 16 / One UI 8
+Donor : Samsung Galaxy Z Fold 5 (SM-F946B) - Android 17 / One UI 9
 
 Author: Neva Team
 Features:
@@ -403,7 +403,7 @@ class PortEngine:
         self.checkpoint.mark_done("stage_extract_target")
 
     def stage_extract_donor(self):
-        Logger.header("STAGE 3: EXTRACT DONOR OS PARTITIONS (FOLD 5 - ANDROID 16)")
+        Logger.header("STAGE 3: EXTRACT DONOR OS PARTITIONS (FOLD 5 - Android 17)")
         has_system = (self.donor_part_dir / "system.img").exists() or (self.fs_dir / "system").exists() or (self.repacked_dir / "system.img").exists()
         has_product = (self.donor_part_dir / "product.img").exists() or (self.fs_dir / "product").exists() or (self.repacked_dir / "product.img").exists()
         if self.checkpoint.is_done("stage_extract_donor") and has_system and has_product and not self.force_step == "extract_donor":
@@ -636,7 +636,7 @@ class PortEngine:
                 p_item = preserve_dir / "system" / item
                 if p_item.exists():
                     self.copy_tree_merge(p_item, sys_root / "system" / item, overwrite=True)
-            # For system libraries and system_ext, ONLY copy missing files (never overwrite Android 16 binaries!)
+            # For system libraries and system_ext, ONLY copy missing files (never overwrite Android 17 binaries!)
             c1 = self.copy_tree_merge(preserve_dir / "system", sys_root / "system", overwrite=False)
             c2 = self.copy_tree_merge(preserve_dir / "system_ext", sys_root / "system_ext", overwrite=False)
             c3 = self.copy_tree_merge(preserve_dir / "product", prod_root, overwrite=True)
@@ -645,7 +645,7 @@ class PortEngine:
             Logger.warn(f"Preserved Fold 3 directory not found at {preserve_dir}!")
 
         # 4. VINTF & VNDK v30 Compatibility Patches
-        Logger.info("Patching VINTF manifests and compatibility matrices for VNDK v30 & Android 16...")
+        Logger.info("Patching VINTF manifests and compatibility matrices for VNDK v30 & Android 17...")
         sysext_manifest = sys_root / "system_ext/etc/vintf/manifest.xml"
         if sysext_manifest.exists():
             with open(sysext_manifest, "r", encoding="utf-8") as f:
@@ -681,7 +681,7 @@ class PortEngine:
             precomp.unlink(missing_ok=True)
             Logger.info(f"  [-] Removed stale {precomp.name} from odm to force clean secilc compilation")
 
-        # Resolve duplicate context definitions between Android 16 system/system_ext and Android 15 vendor
+        # Resolve duplicate context definitions between Android 17 system/system_ext and Android 15 vendor
         sysext_prop_ctx = sys_root / "system_ext/etc/selinux/system_ext_property_contexts"
         if sysext_prop_ctx.exists():
             self.patch_file_content(
@@ -872,7 +872,7 @@ class PortEngine:
                 enc_patched_count += 1
         Logger.success(f"  [-] Normalized encryption=Require/DeleteIfNecessary -> encryption=None in {enc_patched_count} init .rc files")
 
-        # 6c. Patch init.rc for Android 16 keystore.module_hash.sent, odsign, and persistent /cache/neva_boot.log logger
+        # 6c. Patch init.rc for Android 17 keystore.module_hash.sent, odsign, and persistent /cache/neva_boot.log logger
         main_init_rc = sys_root / "system/etc/init/hw/init.rc"
         if main_init_rc.exists():
             with open(main_init_rc, "r", encoding="utf-8", errors="ignore") as f:
@@ -993,9 +993,9 @@ class PortEngine:
             )
             Logger.success("  [-] Enabled early USB ADB gadget in init.qcom.usb.rc prior to boot_completed")
 
-        # 6f. Android 16 cgroups & apexd bootstrap patches for Linux 5.4 kernel compatibility
+        # 6f. Android 17 cgroups & apexd bootstrap patches for Linux 5.4 kernel compatibility
         # On Linux 5.4 kernel, freezer and memory are already mounted as cgroup v1 (/dev/freezer, /dev/memcg).
-        # Cgroups2 in Android 16 specifies freezer & memory under Cgroups2 without optional=true, which causes
+        # Cgroups2 in Android 17 specifies freezer & memory under Cgroups2 without optional=true, which causes
         # CgroupSetup() to fail with EBUSY when attempting to activate them in cgroup2.
         # Consequently, libprocessgroup fails to create /sys/fs/cgroup/system/uid_0, causing apexd-bootstrap
         # to abort with a fatal error, which in turn triggers reboot_on_failure to bootloader.
@@ -1700,7 +1700,7 @@ class PortEngine:
 
 if __name__ == "__main__":
     import argparse
-    parser = argparse.ArgumentParser(description="NEVA Android 16 Porting Engine for Galaxy Z Fold 3")
+    parser = argparse.ArgumentParser(description="NEVA Android 17 Porting Engine for Galaxy Z Fold 3")
     parser.add_argument("--clean", action="store_true", help="Clean workspace and start fresh from scratch")
     parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb"], help="Force specific step execution")
     parser.add_argument("--format", choices=["img", "tar", "both"], default="img", help="Output format: img only, tar only, or both (default: img)")

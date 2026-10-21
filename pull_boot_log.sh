@@ -2,7 +2,7 @@
 # NEVA Boot Log Puller & Filter
 # Run this while in TWRP (or during boot if ADB is online) to extract a tiny, token-efficient boot log!
 
-OUT_DIR="/Volumes/AndroidKitchen"
+OUT_DIR="."
 OUT_FILE="${OUT_DIR}/neva_filtered_log.txt"
 
 echo "=== NEVA BOOT DIAGNOSTIC REPORT ($(date)) ===" > "$OUT_FILE"

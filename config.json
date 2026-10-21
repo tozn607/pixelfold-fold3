@@ -20,7 +20,7 @@
     "codename": "q5q",
     "chipset": "SM8550",
     "platform": "kalama",
-    "os_version": "Android 16 (One UI 8)"
+    "os_version": "Android 17"
   },
   "debloat": {
     "telemetry": [
