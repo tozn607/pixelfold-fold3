@@ -952,6 +952,14 @@ class PortEngine:
             os.chmod(bpfloader_bin, 0o755)
             Logger.success("  [-] Installed Neva eBPF loader binary to /system/bin/bpfloader")
 
+        # Inject standalone tethering libraries into system/lib64 so netd can dynamically link without APEX delay
+        tethering_dir = BIN_DIR / "tethering_libs"
+        if tethering_dir.exists():
+            for lib_f in tethering_dir.glob("*.so"):
+                shutil.copy2(lib_f, sys_root / "system/lib64" / lib_f.name)
+                os.chmod(sys_root / "system/lib64" / lib_f.name, 0o644)
+                Logger.success(f"  [-] Injected standalone {lib_f.name} into /system/lib64 for netd linkage")
+
         # 6b. Patch all .rc files for unencrypted /data compatibility (encryption=Require -> encryption=None)
         Logger.info("Patching init .rc scripts for unencrypted /data, Keymaster 4.0 compatibility, and early boot logging...")
         rc_files = list((sys_root / "system/etc/init").glob("**/*.rc")) + \
