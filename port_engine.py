@@ -1507,6 +1507,7 @@ class PortEngine:
         cmd = [
             str(MKFS_EROFS_BIN),
             "--workers=1",
+            "--quiet",
             "-z", comp_algo,
             "--exclude-regex=(\\.DS_Store|\\._.*)",
         ]
