@@ -572,6 +572,15 @@ class PortEngine:
     RINGBUF_SHIM_OFFSET = 0xDF18
     RINGBUF_SHIM_ORIG = bytes.fromhex("f21b0094001840b9c1808052e2031f2af21b0094")
     RINGBUF_SHIM_PATCH = bytes.fromhex("0000805201008052841c00941f2003d51f2003d5")
+    # Second ringbuf path: LoopbackEventHandler::GetPoller() LOG(FATAL)s when
+    # map_netd_loopback_access_ringbuf cannot be created. Skip its error branch
+    # and make Start() return true immediately so no poller thread is spawned.
+    RINGBUF_LOOPBACK_BRANCH_OFFSET = 0x11F8C
+    RINGBUF_LOOPBACK_BRANCH_ORIG = bytes.fromhex("680a0035")
+    RINGBUF_LOOPBACK_BRANCH_PATCH = bytes.fromhex("1f2003d5")
+    RINGBUF_LOOPBACK_START_OFFSET = 0x12110
+    RINGBUF_LOOPBACK_START_ORIG = bytes.fromhex("3f2303d5ff4301d1")
+    RINGBUF_LOOPBACK_START_PATCH = bytes.fromhex("20008052c0035fd6")
 
     def _build_ringbuf_shim_lib(self, capex):
         """Extract, verify and patch libservice-connectivity.so. Returns bytes or None."""
@@ -619,6 +628,18 @@ class PortEngine:
             return None
         patched = bytearray(lib)
         patched[off:off + len(self.RINGBUF_SHIM_PATCH)] = self.RINGBUF_SHIM_PATCH
+
+        extra_patches = (
+            (self.RINGBUF_LOOPBACK_BRANCH_OFFSET, self.RINGBUF_LOOPBACK_BRANCH_ORIG,
+             self.RINGBUF_LOOPBACK_BRANCH_PATCH, "loopback error branch"),
+            (self.RINGBUF_LOOPBACK_START_OFFSET, self.RINGBUF_LOOPBACK_START_ORIG,
+             self.RINGBUF_LOOPBACK_START_PATCH, "loopback Start()"),
+        )
+        for eoff, eorig, epatch, label in extra_patches:
+            if patched[eoff:eoff + len(eorig)] != eorig:
+                Logger.warn(f"  [!] Ringbuf shim: unexpected bytes at {label}; skipping")
+                return None
+            patched[eoff:eoff + len(epatch)] = epatch
         return bytes(patched)
 
     def inject_xml_feature(self, filepath, tag, value):
@@ -1166,7 +1187,14 @@ class PortEngine:
                     "on boot\n    setprop persist.sys.usb.config adb\n    setprop sys.usb.config adb\n    start netd\n"
                 )
 
-            # Pre-set keystore.module_hash.sent true so init never deadlocks waiting for KeyMint AIDL on Keymaster 4.0 vendor
+            # Pre-set keystore.module_hash.sent true so init never deadlocks waiting for KeyMint AIDL on Keymaster 4.0 vendor.
+            # Remove any copies added by earlier runs so repeated patch runs stay idempotent.
+            init_text = re.sub(
+                r"(?:^    setprop keystore\.module_hash\.sent true\n)+",
+                "",
+                init_text,
+                flags=re.MULTILINE,
+            )
             init_text = init_text.replace(
                 "    wait_for_prop keystore.module_hash.sent true",
                 "    setprop keystore.module_hash.sent true\n    wait_for_prop keystore.module_hash.sent true"
@@ -1223,7 +1251,16 @@ class PortEngine:
             os.chmod(shim_src_disk, 0o644)
             shim_src = "/system/lib64/libneva-ringbuf-shim.so"
             shim_target = "/apex/com.android.tethering/lib64/libservice-connectivity.so"
-            shim_cmd = f"    mount none {shim_src} {shim_target} bind\n"
+            # Copy the mounted lib + mount table to /cache so the result can be
+            # inspected from recovery even when system_server crashes afterwards.
+            shim_verify = (
+                "    exec - root root -- /system/bin/sh -c \""
+                "mkdir -p /cache/neva; "
+                f"cp {shim_target} /cache/neva/apex-lib-after-mount.so; "
+                "cat /proc/self/mountinfo > /cache/neva/mountinfo.txt; "
+                f"cmp -s {shim_src} {shim_target}; echo $? > /cache/neva/shim-cmp.txt\"\n"
+            )
+            shim_cmd = f"    mount none {shim_src} {shim_target} bind\n" + shim_verify
             # Primary: run immediately after apexd activates the APEXes, which is
             # before late-init triggers zygote-start. Property triggers for the
             # 'activated' transition proved unreliable on this init build.
@@ -1231,7 +1268,16 @@ class PortEngine:
             if main_init_rc.exists():
                 with open(main_init_rc, "r", encoding="utf-8", errors="ignore") as f:
                     init_text = f.read()
-                if shim_src not in init_text:
+                # Drop a previous copy of this block (mount + optional verify exec)
+                # so repeated patch runs replace rather than duplicate it.
+                init_text = re.sub(
+                    r"^    mount none /system/lib64/libneva-ringbuf-shim\.so .*?\n"
+                    r"(?:^    exec - root root -- /system/bin/sh -c .*?\n)?",
+                    "",
+                    init_text,
+                    flags=re.MULTILINE,
+                )
+                if "    wait_for_prop apexd.status activated\n" in init_text:
                     init_text = init_text.replace(
                         "    wait_for_prop apexd.status activated\n",
                         "    wait_for_prop apexd.status activated\n" + shim_cmd,
@@ -1246,7 +1292,8 @@ class PortEngine:
                 "# NEVA: 5.4 kernels cannot create BPF_MAP_TYPE_RINGBUF. The stock\n"
                 "# libservice-connectivity.so LOG(FATAL)s when the netd ringbuf map is\n"
                 "# missing, killing system_server. Overlay a patched copy whose\n"
-                "# nativeGetLocalNetAccessRingbufFd returns an idle eventfd instead.\n"
+                "# nativeGetLocalNetAccessRingbufFd returns an idle eventfd and whose\n"
+                "# LoopbackEventHandler::Start() is a no-op.\n"
                 "on property:apexd.status=ready\n"
                 + shim_cmd,
                 encoding="utf-8",
