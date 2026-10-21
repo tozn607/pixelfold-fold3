@@ -1436,8 +1436,8 @@ class PortEngine:
 
         Logger.info(f"Repacking partition '{part_name}' with mkfs.erofs (with SELinux contexts & fs_config)...")
 
-        # Vendor uses standard lz4 compression to prevent mkfs.erofs macOS segfault on certain binary blobs
-        comp_algo = "lz4" if part_name == "vendor" else "lz4hc"
+        # Use standard lz4 compression on macOS to prevent mkfs.erofs lz4hc segfaults (exit -11) on large binaries/blobs
+        comp_algo = "lz4"
 
         cmd = [
             str(MKFS_EROFS_BIN),
