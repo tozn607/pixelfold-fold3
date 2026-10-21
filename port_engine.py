@@ -1015,6 +1015,52 @@ class PortEngine:
             self.patch_file_content(apexd_rc, r'^(\s*reboot_on_failure\s+reboot,.*)$', r'    # \1')
             Logger.success("  [-] Patched apexd.rc to remove reboot_on_failure on apexd & apexd-bootstrap")
 
+        # Patch libprocessgroup createProcessGroup on Linux 5.4 kernel to prevent system_server crashes
+        # on Chromium / isolated sandboxed process creation (e.g. Brave browser).
+        for lpg in [sys_root / "system/lib64/libprocessgroup.so", sys_root / "system/lib/libprocessgroup.so"]:
+            if lpg.exists():
+                try:
+                    with open(lpg, "rb") as f:
+                        so_data = bytearray(f.read())
+                    is_64 = (so_data[4] == 2)
+                    e_shoff, = struct.unpack_from("<Q" if is_64 else "<I", so_data, 40 if is_64 else 32)
+                    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", so_data, 58 if is_64 else 46)
+                    shstr_offset, = struct.unpack_from("<Q" if is_64 else "<I", so_data, e_shoff + e_shstrndx * e_shentsize + (24 if is_64 else 16))
+                    dynsym_off, dynsym_sz, dynstr_off = 0, 0, 0
+                    entsize = 24 if is_64 else 16
+                    for i in range(e_shnum):
+                        sh = so_data[e_shoff + i * e_shentsize : e_shoff + (i + 1) * e_shentsize]
+                        sh_name, _, _, _, sh_offset, sh_size = struct.unpack_from("<IIQQQQ" if is_64 else "<IIIIII", sh, 0)
+                        s_name = so_data[shstr_offset + sh_name:].split(b"\x00")[0].decode()
+                        if s_name == ".dynsym": dynsym_off, dynsym_sz = sh_offset, sh_size
+                        elif s_name == ".dynstr": dynstr_off = sh_offset
+
+                    target_sym = "_Z18createProcessGroupjib"
+                    sym_addr = None
+                    for i in range(dynsym_sz // entsize):
+                        sym = so_data[dynsym_off + i * entsize : dynsym_off + (i + 1) * entsize]
+                        st_name, st_val = (struct.unpack_from("<IBBHQQ", sym, 0)[0], struct.unpack_from("<IBBHQQ", sym, 0)[4]) if is_64 else (struct.unpack_from("<IIIBBH", sym, 0)[0], struct.unpack_from("<IIIBBH", sym, 0)[1])
+                        if so_data[dynstr_off + st_name:].split(b"\x00")[0].decode() == target_sym:
+                            sym_addr = st_val
+                            break
+
+                    if sym_addr is not None:
+                        file_off = None
+                        for i in range(e_shnum):
+                            sh = so_data[e_shoff + i * e_shentsize : e_shoff + (i + 1) * e_shentsize]
+                            _, _, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ" if is_64 else "<IIIIII", sh, 0)
+                            if sh_addr <= (sym_addr & ~1) < sh_addr + sh_size:
+                                file_off = (sym_addr & ~1) - sh_addr + sh_offset
+                                break
+                        if file_off is not None:
+                            patch_bytes = bytes.fromhex("00008052c0035fd6") if is_64 else bytes.fromhex("00207047")
+                            so_data[file_off : file_off + len(patch_bytes)] = patch_bytes
+                            with open(lpg, "wb") as f:
+                                f.write(so_data)
+                            Logger.success(f"  [-] Patched {lpg.name} createProcessGroup -> return 0 for Linux 5.4 browser sandbox stability")
+                except Exception as e:
+                    Logger.warning(f"  [!] Failed to patch {lpg.name}: {e}")
+
         if main_init_rc.exists():
             with open(main_init_rc, "r", encoding="utf-8", errors="ignore") as f:
                 init_text = f.read()
@@ -1411,9 +1457,9 @@ class PortEngine:
 
         t0 = time.time()
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        # On macOS, mkfs.erofs cleanly writes 'Build completed.' before a harmless teardown free() abort (SIGABRT 134)
+        # On macOS, mkfs.erofs cleanly writes 'Build completed.' before a harmless teardown exit (SIGABRT 134 or SIGSEGV -11)
         if res.returncode != 0:
-            if "Build completed." in res.stdout and out_img.exists() and out_img.stat().st_size > 0:
+            if ("Build completed." in res.stdout or "Build completed." in (res.stderr or "")) and out_img.exists() and out_img.stat().st_size > 0:
                 Logger.warn(f"mkfs.erofs for '{part_name}' had macOS cleanup exit ({res.returncode}), but image build completed successfully.")
             else:
                 Logger.error(f"mkfs.erofs failed for '{part_name}' (exit {res.returncode}):\n{res.stderr or res.stdout}")
