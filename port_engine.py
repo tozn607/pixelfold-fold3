@@ -807,8 +807,12 @@ class PortEngine:
                     "    rlimit memlock 1073741824 1073741824\n"
                     "    seclabel u:r:bpfloader:s0\n"
                     "    oneshot\n"
+                    "\n"
+                    "on load-bpf-programs\n"
+                    "    start bpfloader\n"
+                    "    setprop bpf.progs_loaded 1\n"
                 )
-            Logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid '# 5 4 36 1 0 #' header and bpfloader seclabel")
+            Logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid header, trigger, and bpf.progs_loaded prop")
 
         # Patch libmeminfo.so static constructor anti-tamper abort and GPU BPF usage aborts
         for meminfo_path in [sys_root / "system/lib64/libmeminfo.so", sys_root / "system/lib/libmeminfo.so"]:
@@ -856,31 +860,36 @@ class PortEngine:
         if perfmond_rc.exists():
             self.patch_file_content(perfmond_rc, r'^\s*critical\s*$', '# critical (disabled for ROM port stability)')
 
-        # Patch netd binary to bypass libnetd_updatable_init abort and BandwidthController exit abort
+        # Patch netd binary to bypass libnetd_updatable_init abort and Controllers::init exit aborts
         netd_bin = sys_root / "system/bin/netd"
         if netd_bin.exists():
             with open(netd_bin, "rb") as f:
                 netd_data = bytearray(f.read())
-            # 1. bl libnetd_updatable_init@plt (ec 7a 01 94) -> mov w0, #0 (00 00 80 52)
-            target_call = b"\xec\x7a\x01\x94"
-            offset = netd_data.find(target_call)
-            if offset != -1:
-                netd_data[offset:offset+4] = b"\x00\x00\x80\x52"
-                Logger.success(f"  [-] Patched netd at 0x{offset:x} to bypass libnetd_updatable_init abort")
-            # 2. Bypass BandwidthController and MBB exit aborts (cbnz -> nop, bl exit -> nop)
-            for patch_off, old_bytes, new_bytes in [
-                (0xa5630, b"\x40\x2d\x00\x35", b"\x1f\x20\x03\xd5"),
-                (0xa5678, b"\x40\x2c\x00\x35", b"\x1f\x20\x03\xd5"),
-                (0xa5bfc, b"\x17\x19\x01\x94", b"\x1f\x20\x03\xd5"),
-                (0xa5c24, b"\x0d\x19\x01\x94", b"\x1f\x20\x03\xd5"),
+
+            # 1. Bypass libnetd_updatable_init:
+            # At 0x95918: mov w0, #0; ret (00 00 80 52 c0 03 5f d6)
+            if len(netd_data) > 0x95920:
+                netd_data[0x95918:0x95920] = bytes.fromhex("00008052c0035fd6")
+            # At 0x959c0: mov w0, #0 (00 00 80 52)
+            if len(netd_data) > 0x959c4:
+                netd_data[0x959c0:0x959c4] = bytes.fromhex("00008052")
+            Logger.success("  [-] Patched netd to bypass libnetd_updatable_init call and abort")
+
+            # 2. In Controllers::init, bypass exit(1/2/3/4) calls on failed iptables/BandwidthController
+            for patch_off, branch_code in [
+                (0xae638, bytes.fromhex("c2ffff17")),  # b 0xae540
+                (0xae660, bytes.fromhex("b8ffff17")),  # b 0xae540
+                (0xae688, bytes.fromhex("aeffff17")),  # b 0xae540
+                (0xae6cc, bytes.fromhex("9dffff17")),  # b 0xae540
             ]:
-                if patch_off < len(netd_data) and netd_data[patch_off:patch_off+4] == old_bytes:
-                    netd_data[patch_off:patch_off+4] = new_bytes
-                    Logger.success(f"  [-] Patched netd at 0x{patch_off:x} to bypass exit abort")
-            # 3. Call resolv_init at 0x8d714 (bl 0xec100) and bypass failure abort at 0x8d718 (nop)
-            if len(netd_data) > 0x8d71c:
-                netd_data[0x8d714:0x8d71c] = b"\x7b\x7a\x01\x94\x1f\x20\x03\xd5"
-                Logger.success("  [-] Patched netd: call resolv_init at 0x8d714 and nop abort check at 0x8d718")
+                if patch_off + 4 <= len(netd_data):
+                    netd_data[patch_off:patch_off+4] = branch_code
+            Logger.success("  [-] Patched netd Controllers::init exit calls to safely return on Linux 5.4")
+
+            # Restore original bytes at 0x8d714 if corrupted by legacy patch
+            if len(netd_data) > 0x8d71c and netd_data[0x8d714:0x8d71c] == b"\x7b\x7a\x01\x94\x1f\x20\x03\xd5":
+                netd_data[0x8d714:0x8d71c] = bytes.fromhex("4a55e1f2ebf301b2")
+
             with open(netd_bin, "wb") as f:
                 f.write(netd_data)
 
@@ -958,6 +967,18 @@ class PortEngine:
                 init_text = init_text.replace(
                     "on early-init\n",
                     "on early-init\n    chmod 0666 /dev/ion\n    chown system system /dev/ion\n    chmod 0666 /dev/qseecom\n    chown system drmrpc /dev/qseecom\n"
+                )
+
+            # Ensure bpf.progs_loaded is set so suspend-service, GpuMem, GpuWork, etc. don't block
+            init_text = init_text.replace(
+                "    trigger load-bpf-programs\n",
+                "    trigger load-bpf-programs\n    setprop bpf.progs_loaded 1\n    setprop bpf.progs_loaded.netd 1\n"
+            )
+            # Early ADB on boot
+            if "setprop sys.usb.config mtp,adb" not in init_text:
+                init_text = init_text.replace(
+                    "on boot\n",
+                    "on boot\n    setprop persist.sys.usb.config mtp,adb\n    setprop sys.usb.config mtp,adb\n"
                 )
 
             # Pre-set keystore.module_hash.sent true so init never deadlocks waiting for KeyMint AIDL on Keymaster 4.0 vendor
@@ -1538,6 +1559,7 @@ class PortEngine:
         src_dir = self.find_partition_subfolder(part_name)
         clean_fc, clean_fs = self.build_complete_erofs_configs(part_name, src_dir)
 
+        out_img.unlink(missing_ok=True)
         Logger.info(f"Repacking partition '{part_name}' with mkfs.erofs (with SELinux contexts & fs_config)...")
 
         # Use standard lz4 compression and single-worker on macOS to prevent mkfs.erofs
