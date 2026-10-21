@@ -195,9 +195,8 @@
     "ro.boot.vbmeta.device_state=unlocked",
     "security.perf_harden=0",
     "# === FORCE ADB & DEBUG ===",
-    "ro.debuggable=1",
-    "ro.adb.secure=0",
     "persist.service.adb.enable=1",
+    "persist.service.debuggable=1",
     "persist.sys.usb.config=mtp,adb"
   ]
 }
