@@ -27,6 +27,7 @@ import struct
 import subprocess
 import zipfile
 import tarfile
+import tempfile
 from pathlib import Path
 
 # Paths
@@ -47,6 +48,7 @@ EXTRACT_EROFS_BIN = BIN_DIR / "extract.erofs"
 SIMG2IMG_BIN = BIN_DIR / "simg2img"
 IMG2SIMG_BIN = BIN_DIR / "img2simg"
 LZ4_BIN = shutil.which("lz4") or BIN_DIR / "lz4"
+SEVENZIP_BIN = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
 
 
 def elf_build_id(source):
@@ -557,6 +559,67 @@ class PortEngine:
         except Exception as e:
             Logger.warn(f"Error patching {filepath}: {e}")
         return False
+
+    # --- Android 17 tethering ringbuf shim ---------------------------------
+    # The Android 17 tethering module calls nativeGetLocalNetAccessRingbufFd()
+    # during ConnectivityService init. That routine expects the pinned map
+    # /sys/fs/bpf/netd_shared/map_netd_local_net_note_op_ringbuf, which the 5.4
+    # kernel cannot create (BPF_MAP_TYPE_RINGBUF landed in 5.8). On failure the
+    # module LOG(FATAL)s, killing system_server. Replace the GetRingbuf/fcntl
+    # prologue with eventfd(0, 0): an idle fd that is never readable, so no
+    # ringbuf code ever runs while Java still receives a valid FileDescriptor.
+    RINGBUF_SHIM_BUILD_ID = "ca9e5f8016202a5e6a8a149f066d4930"
+    RINGBUF_SHIM_OFFSET = 0xDF18
+    RINGBUF_SHIM_ORIG = bytes.fromhex("f21b0094001840b9c1808052e2031f2af21b0094")
+    RINGBUF_SHIM_PATCH = bytes.fromhex("0000805201008052841c00941f2003d51f2003d5")
+
+    def _build_ringbuf_shim_lib(self, capex):
+        """Extract, verify and patch libservice-connectivity.so. Returns bytes or None."""
+        lib = None
+        if capex.exists() and SEVENZIP_BIN:
+            tmpdir = Path(tempfile.mkdtemp(prefix="neva_ringbuf_"))
+            try:
+                with zipfile.ZipFile(capex) as z:
+                    inner = z.read("original_apex")
+                inner_path = tmpdir / "original.apex"
+                inner_path.write_bytes(inner)
+                with zipfile.ZipFile(inner_path) as z:
+                    payload = z.read("apex_payload.img")
+                payload_path = tmpdir / "apex_payload.img"
+                payload_path.write_bytes(payload)
+                outdir = tmpdir / "ext"
+                res = subprocess.run(
+                    [str(SEVENZIP_BIN), "x", "-y", str(payload_path),
+                     "lib64/libservice-connectivity.so", f"-o{outdir}"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                cand = outdir / "lib64" / "libservice-connectivity.so"
+                if res.returncode in (0, 1) and cand.exists():
+                    lib = cand.read_bytes()
+            except Exception as e:
+                Logger.warn(f"  [!] Could not extract libservice-connectivity.so from APEX: {e}")
+            finally:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+
+        if lib is None:
+            fallback = BIN_DIR / "tethering_libs" / "libservice-connectivity.so"
+            if fallback.exists():
+                lib = fallback.read_bytes()
+        if lib is None:
+            Logger.warn("  [!] Ringbuf shim: libservice-connectivity.so unavailable; skipping")
+            return None
+
+        build_id = elf_build_id(lib)
+        if build_id != self.RINGBUF_SHIM_BUILD_ID:
+            Logger.warn(f"  [!] Ringbuf shim: unexpected BuildId {build_id} "
+                        f"(expected {self.RINGBUF_SHIM_BUILD_ID}); skipping")
+            return None
+        off = self.RINGBUF_SHIM_OFFSET
+        if lib[off:off + len(self.RINGBUF_SHIM_ORIG)] != self.RINGBUF_SHIM_ORIG:
+            Logger.warn("  [!] Ringbuf shim: unexpected bytes at patch offset; skipping")
+            return None
+        patched = bytearray(lib)
+        patched[off:off + len(self.RINGBUF_SHIM_PATCH)] = self.RINGBUF_SHIM_PATCH
+        return bytes(patched)
 
     def inject_xml_feature(self, filepath, tag, value):
         if not filepath.exists():
@@ -1140,9 +1203,33 @@ class PortEngine:
                 f.write(init_text)
             Logger.success("  [-] Patched init.rc (keystore.module_hash.sent, odsign non-blocking, and /cache/neva/boot.log service)")
 
-        # 6c2. Ensure /system/lib64/libservice-connectivity.so is removed so Tethering APEX uses its own namespace
-        (sys_root / "system/lib64/libservice-connectivity.so").unlink(missing_ok=True)
+        # 6c2. Ringbuf shim for the Android 17 tethering module.
+        # The 5.4 kernel can't create BPF_MAP_TYPE_RINGBUF, so the stock
+        # libservice-connectivity.so LOG(FATAL)s in GetRingbuf() and kills
+        # system_server. Install a patched copy that returns an idle eventfd
+        # from nativeGetLocalNetAccessRingbufFd, then bind-mount it over the
+        # dm-verity APEX copy before zygote starts.
         (sys_root / "system/etc/init/neva_connectivity.rc").unlink(missing_ok=True)
+        tethering_capex = sys_root / "system/apex/com.google.android.tethering_compressed.apex"
+        shim_lib = self._build_ringbuf_shim_lib(tethering_capex)
+        if shim_lib is not None:
+            shim_dest = sys_root / "system/lib64/libservice-connectivity.so"
+            with open(shim_dest, "wb") as f:
+                f.write(shim_lib)
+            os.chmod(shim_dest, 0o644)
+            shim_rc = sys_root / "system/etc/init/neva_apex_ringbuf_shim.rc"
+            shim_rc.write_text(
+                "# NEVA: 5.4 kernels cannot create BPF_MAP_TYPE_RINGBUF. The stock\n"
+                "# libservice-connectivity.so LOG(FATAL)s when the netd ringbuf map is\n"
+                "# missing, killing system_server. Overlay a patched copy whose\n"
+                "# nativeGetLocalNetAccessRingbufFd returns an idle eventfd instead.\n"
+                "on property:apexd.status=activated\n"
+                "    mount none /system/lib64/libservice-connectivity.so "
+                "/apex/com.android.tethering/lib64/libservice-connectivity.so bind\n",
+                encoding="utf-8",
+            )
+            os.chmod(shim_rc, 0o644)
+            Logger.success("  [-] Installed libservice-connectivity ringbuf shim + init bind mount")
 
         # 6c3. Ensure /dev/ion and /dev/qseecom device permissions in system ueventd.rc
         system_ueventd = sys_root / "system/etc/ueventd.rc"
@@ -1182,6 +1269,22 @@ class PortEngine:
                 with open(plat_cil, "a", encoding="utf-8") as f:
                     f.write(shell_cache_rules)
                 Logger.success("  [-] Injected ion_device allow rules and permissive domains into plat_sepolicy.cil")
+
+        # 6d1. Allow init to bind-mount the ringbuf shim over the tethering APEX file.
+        if plat_cil.exists():
+            with open(plat_cil, "r", encoding="utf-8", errors="ignore") as f:
+                cil_text = f.read()
+            # 'apex_file' is not defined in this policy; the APEX lib is system_lib_file.
+            new_cil = cil_text.replace("(allow init apex_file (file (mounton)))\n", "")
+            if "(allow init system_lib_file (file (mounton)))" not in new_cil:
+                new_cil = new_cil.rstrip("\n") + (
+                    "\n\n(allow init system_lib_file (file (mounton)))\n"
+                    "(typepermissive init)\n"
+                )
+            if new_cil != cil_text:
+                with open(plat_cil, "w", encoding="utf-8") as f:
+                    f.write(new_cil)
+                Logger.success("  [-] Allowed init to bind-mount the tethering ringbuf shim")
 
         # 6d2. Precompile SELinux policy into vendor/etc/selinux/precompiled_sepolicy
         secilc_bin = BASE_DIR / "bin/secilc"
