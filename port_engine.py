@@ -42,6 +42,7 @@ CHECKPOINT_FILE = BASE_DIR / ".neva_checkpoint.json"
 IMGKIT_BIN = BIN_DIR / "imgkit"
 LPMAKE_BIN = BIN_DIR / "lpmake"
 MKFS_EROFS_BIN = BIN_DIR / "mkfs.erofs"
+FSCK_EROFS_BIN = shutil.which("fsck.erofs")
 EXTRACT_EROFS_BIN = BIN_DIR / "extract.erofs"
 SIMG2IMG_BIN = BIN_DIR / "simg2img"
 IMG2SIMG_BIN = BIN_DIR / "img2simg"
@@ -1708,31 +1709,66 @@ class PortEngine:
 
         t0 = time.time()
         max_attempts = 5
-        success = False
 
         for attempt in range(1, max_attempts + 1):
             if attempt > 1:
                 Logger.info(f"Retrying mkfs.erofs for '{part_name}' (attempt {attempt}/{max_attempts})...")
 
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            # On macOS, mkfs.erofs has known ASLR/heap pointer jitter causing non-deterministic segfaults (-11),
-            # or exiting after writing 'Build completed.' before a teardown free() abort (SIGABRT 134 or SIGSEGV -11).
-            if res.returncode == 0:
-                success = True
-                break
-            elif ("Build completed." in res.stdout or "Build completed." in (res.stderr or "")) and out_img.exists() and out_img.stat().st_size > 0:
-                Logger.warn(f"mkfs.erofs for '{part_name}' had macOS cleanup exit ({res.returncode}), but image build completed successfully.")
-                success = True
-                break
+            # On macOS, mkfs.erofs has known ASLR/heap pointer jitter causing non-deterministic
+            # segfaults (-11), or exiting after writing 'Build completed.' before a teardown
+            # free() abort (SIGABRT 134 or SIGSEGV -11). Such aborts can leave one or more
+            # files with corrupted/truncated compressed clusters, so never trust the exit
+            # status alone: validate the resulting image with fsck.erofs before accepting it.
+            built = res.returncode == 0 or (
+                "Build completed." in (res.stdout or "")
+                or "Build completed." in (res.stderr or "")
+            )
+            if built and out_img.exists() and out_img.stat().st_size > 0:
+                if self.verify_erofs_image(out_img):
+                    if res.returncode != 0:
+                        Logger.warn(
+                            f"mkfs.erofs for '{part_name}' exited {res.returncode} after completing; "
+                            "fsck.erofs validation passed, accepting image."
+                        )
+                    break
+                Logger.warn(
+                    f"mkfs.erofs for '{part_name}' produced an invalid image (exit {res.returncode}); retrying..."
+                )
+                out_img.unlink(missing_ok=True)
+
+            if attempt < max_attempts:
+                time.sleep(1)
             else:
-                if attempt < max_attempts:
-                    time.sleep(1)
-                else:
-                    Logger.error(f"mkfs.erofs failed for '{part_name}' after {max_attempts} attempts (exit {res.returncode}):\n{res.stderr or res.stdout}")
-                    sys.exit(1)
+                Logger.error(
+                    f"mkfs.erofs failed for '{part_name}' after {max_attempts} attempts "
+                    f"(exit {res.returncode}):\n{res.stderr or res.stdout}"
+                )
+                sys.exit(1)
 
         sz_mb = out_img.stat().st_size / (1024**2)
         Logger.success(f"Repacked {part_name}.img successfully ({sz_mb:.1f} MB in {time.time() - t0:.1f}s)")
+
+    def verify_erofs_image(self, img_path):
+        """Validate an EROFS image with fsck.erofs. Returns True only when it is consistent."""
+        if not FSCK_EROFS_BIN:
+            Logger.warn("fsck.erofs not found; cannot validate image integrity after mkfs")
+            return False
+        try:
+            res = subprocess.run(
+                [FSCK_EROFS_BIN, str(img_path)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=600,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            Logger.warn(f"fsck.erofs validation failed to run: {e}")
+            return False
+        if res.returncode != 0:
+            detail = [l for l in (res.stdout or "").splitlines() if l.strip()][-3:]
+            Logger.warn(f"fsck.erofs reports {img_path.name} is invalid (exit {res.returncode})")
+            for line in detail:
+                Logger.warn(f"    {line}")
+            return False
+        return True
 
     def stage_repack_partitions(self):
         Logger.header("STAGE 6: REPACK INDIVIDUAL PARTITIONS")
