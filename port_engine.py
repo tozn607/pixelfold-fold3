@@ -256,7 +256,7 @@ class PortEngine:
 
     def preserve_fold3_hardware_files(self, sys_img, prod_img):
         preserve_dir = self.target_part_dir / "fold3_preserve"
-        if (preserve_dir / "system_ext/apex/com.android.vndk.v30.apex").exists():
+        if (preserve_dir / "system_ext/apex/com.android.vndk.v30.apex").exists() and (preserve_dir / "system/etc/selinux/mapping/30.0.cil").exists():
             Logger.info("Fold 3 hardware & VNDK v30 files already preserved.")
             return
 
@@ -350,13 +350,23 @@ class PortEngine:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(f, dst, follow_symlinks=False)
 
+        # 6. Treble 30.0 SELinux Mapping Files (Android 17 dropped 30.0; required for Fold 3 vendor)
+        for sub_part, src_base in [("system", f3_sys), ("system_ext", f3_sys / "system_ext"), ("product", f3_prod)]:
+            mapping_dir = src_base / "etc/selinux/mapping"
+            if mapping_dir.exists():
+                for cil_f in mapping_dir.glob("30.0*.cil"):
+                    dst = preserve_dir / sub_part / "etc/selinux/mapping" / cil_f.name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(cil_f, dst)
+                    Logger.success(f"Preserved Fold 3 Treble mapping: {sub_part}/etc/selinux/mapping/{cil_f.name}")
+
         shutil.rmtree(tmp_f3, ignore_errors=True)
 
     def stage_extract_target(self):
         Logger.header("STAGE 2: EXTRACT TARGET HARDWARE PARTITIONS (FOLD 3)")
         has_vendor = (self.target_part_dir / "vendor.img").exists() or (self.fs_dir / "vendor").exists() or (self.repacked_dir / "vendor.img").exists()
         has_odm = (self.target_part_dir / "odm.img").exists() or (self.fs_dir / "odm").exists() or (self.repacked_dir / "odm.img").exists()
-        has_preserve = (self.target_part_dir / "fold3_preserve/system_ext/apex/com.android.vndk.v30.apex").exists()
+        has_preserve = (self.target_part_dir / "fold3_preserve/system_ext/apex/com.android.vndk.v30.apex").exists() and (self.target_part_dir / "fold3_preserve/system/etc/selinux/mapping/30.0.cil").exists()
         if self.checkpoint.is_done("stage_extract_target") and has_vendor and has_odm and has_preserve and not self.force_step == "extract_target":
             Logger.info("Target partitions and preserved hardware files already extracted. Skipping stage.")
             return
@@ -627,7 +637,7 @@ class PortEngine:
 
         Logger.success(f"Purged {purged_count} bloatware, telemetry, and Knox items total.")
 
-        # 3. Inject Preserved Fold 3 Hardware Files (VNDK v30 APEX, q2q RRO, Camera data, Hardware .so libs)
+        # 3. Inject Preserved Fold 3 Hardware Files (VNDK v30 APEX, q2q RRO, Camera data, Hardware .so libs, 30.0 SELinux mappings)
         preserve_dir = self.target_part_dir / "fold3_preserve"
         if preserve_dir.exists():
             Logger.info("Injecting preserved Fold 3 hardware adaptation files...")
@@ -640,6 +650,20 @@ class PortEngine:
             c1 = self.copy_tree_merge(preserve_dir / "system", sys_root / "system", overwrite=False)
             c2 = self.copy_tree_merge(preserve_dir / "system_ext", sys_root / "system_ext", overwrite=False)
             c3 = self.copy_tree_merge(preserve_dir / "product", prod_root, overwrite=True)
+
+            # Explicitly copy 30.0 SELinux mapping files so they are always present
+            for part_key, dest_dir in [
+                ("system", sys_root / "system/etc/selinux/mapping"),
+                ("system_ext", sys_root / "system_ext/etc/selinux/mapping"),
+                ("product", prod_root / "etc/selinux/mapping"),
+            ]:
+                src_map = preserve_dir / part_key / "etc/selinux/mapping"
+                if src_map.exists():
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    for f in src_map.glob("30.0*.cil"):
+                        shutil.copy2(f, dest_dir / f.name)
+                        Logger.success(f"  [-] Injected Treble mapping: {part_key}/etc/selinux/mapping/{f.name}")
+
             Logger.success(f"Injected {c1 + c2 + c3} Fold 3 hardware files (including com.android.vndk.v30.apex & q2q RRO).")
         else:
             Logger.warn(f"Preserved Fold 3 directory not found at {preserve_dir}!")
@@ -663,6 +687,43 @@ class PortEngine:
         if vendor_matrix.exists():
             self.patch_file_content(vendor_matrix, r'optional="false"', 'optional="true"')
             Logger.success("  [-] Relaxed vendor VINTF compatibility_matrix.xml requirements")
+
+        # 4b. Ensure default /vendor/etc/vintf/manifest.xml exists (Fold 3 Lahaina Snapdragon 888)
+        # Qualcomm uses manifest_lahaina.xml and expects init script to set vendor.sku=lahaina;
+        # cloning it directly guarantees servicemanager finds the device manifest immediately.
+        vintf_dir = vendor_root / "etc/vintf"
+        lahaina_manifest = vintf_dir / "manifest_lahaina.xml"
+        default_manifest = vintf_dir / "manifest.xml"
+        if lahaina_manifest.exists():
+            shutil.copy2(lahaina_manifest, default_manifest)
+            Logger.success("  [-] Cloned manifest_lahaina.xml to default vendor manifest.xml")
+
+        # 4c. Hardcode Qualcomm SoC properties for Lahaina so VINTF & HALs initialize before scripts run
+        vendor_props_to_add = [
+            "ro.vendor.qti.soc_name=lahaina",
+            "ro.vendor.qti.soc_model=SM8350",
+            "ro.boot.product.vendor.sku=lahaina",
+        ]
+        for prop_f in [vendor_root / "build.prop", vendor_root / "default.prop"]:
+            if prop_f.exists():
+                with open(prop_f, "r", encoding="utf-8", errors="ignore") as f:
+                    p_content = f.read()
+                added = []
+                for prop_line in vendor_props_to_add:
+                    key = prop_line.split("=")[0]
+                    if key not in p_content:
+                        added.append(prop_line)
+                if added:
+                    with open(prop_f, "a", encoding="utf-8") as f:
+                        f.write("\n" + "\n".join(added) + "\n")
+                    Logger.success(f"  [-] Added Lahaina vendor SKU properties to {prop_f.name}")
+
+        # Ensure shell scripts in vendor/bin are executable (0755)
+        for sh_file in (vendor_root / "bin").glob("*.sh"):
+            try:
+                sh_file.chmod(0o755)
+            except Exception:
+                pass
 
         # 5. SELinux CIL & Contexts Cross-Partition Compatibility Patches
         Logger.info("Applying SELinux CIL & context cross-partition fixes for secilc...")
@@ -948,10 +1009,13 @@ class PortEngine:
             cil_inputs = [
                 str(sys_root / "system/etc/selinux/plat_sepolicy.cil"),
                 str(sys_root / "system/etc/selinux/mapping/30.0.cil"),
+                str(sys_root / "system/etc/selinux/mapping/30.0.compat.cil"),
                 str(sys_root / "system_ext/etc/selinux/system_ext_sepolicy.cil"),
                 str(sys_root / "system_ext/etc/selinux/mapping/30.0.cil"),
+                str(sys_root / "system_ext/etc/selinux/mapping/30.0.compat.cil"),
                 str(self.fs_dir / "product/product/etc/selinux/product_sepolicy.cil"),
                 str(self.fs_dir / "product/product/etc/selinux/mapping/30.0.cil"),
+                str(self.fs_dir / "product/product/etc/selinux/mapping/30.0.compat.cil"),
                 str(vendor_sepolicy_dir / "vendor_sepolicy.cil"),
                 str(vendor_sepolicy_dir / "plat_pub_versioned.cil"),
             ]
