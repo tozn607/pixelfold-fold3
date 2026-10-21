@@ -1507,9 +1507,7 @@ class PortEngine:
         cmd = [
             str(MKFS_EROFS_BIN),
             "--workers=1",
-            "--quiet",
             "-z", comp_algo,
-            "--exclude-regex=(\\.DS_Store|\\._.*)",
         ]
         # System-as-Root is mounted at '/', whereas product/vendor/odm are mounted at '/<part_name>'
         if part_name != "system":
