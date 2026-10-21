@@ -164,6 +164,8 @@
     "# === ADB & DEBUG ===",
     "persist.service.adb.enable=1",
     "persist.service.debuggable=1",
-    "persist.sys.usb.config=mtp,adb"
+    "persist.sys.usb.config=adb",
+    "ro.debuggable=1",
+    "ro.adb.secure=0"
   ]
 }

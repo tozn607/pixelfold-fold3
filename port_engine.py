@@ -811,6 +811,10 @@ class PortEngine:
                     "on load-bpf-programs\n"
                     "    start bpfloader\n"
                     "    setprop bpf.progs_loaded 1\n"
+                    "    start netd\n"
+                    "\n"
+                    "on property:bpf.progs_loaded=1\n"
+                    "    start netd\n"
                 )
             Logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid header, trigger, and bpf.progs_loaded prop")
 
@@ -899,12 +903,25 @@ class PortEngine:
             self.patch_file_content(c2_pol, r'mremap:\s*arg3\s*==\s*3', 'mremap: 1')
             Logger.success("  [-] Patched samsung.software.media.c2-base-policy: allowed mremap")
 
-        # Patch netd.rc: remove 'onrestart restart zygote' and 'updatable'
+        # Patch netd.rc: remove 'onrestart restart zygote', 'updatable', 'reboot_on_failure', and enable service
         netd_rc = sys_root / "system/etc/init/netd.rc"
         if netd_rc.exists():
             self.patch_file_content(netd_rc, r'^\s*onrestart restart zygote.*$', '# onrestart restart zygote (disabled to prevent zygote bootloop)')
             self.patch_file_content(netd_rc, r'^\s*updatable\s*$', '# updatable (disabled to prevent watchdog kill)')
-            Logger.success("  [-] Patched netd.rc: detached zygote restart from netd and disabled updatable watchdog")
+            self.patch_file_content(netd_rc, r'^\s*reboot_on_failure\s+reboot,netd1shot-fail\s*$', '# reboot_on_failure reboot,netd1shot-fail')
+            self.patch_file_content(netd_rc, r'service netd /system/bin/netd\n\s+disabled', 'service netd /system/bin/netd\n    # disabled (auto-started with class main)')
+            with open(netd_rc, "r", encoding="utf-8") as f:
+                nrc_text = f.read()
+            if "on property:bpf.progs_loaded=1" not in nrc_text:
+                nrc_text += (
+                    "\non load-bpf-programs\n"
+                    "    start netd\n\n"
+                    "on property:bpf.progs_loaded=1\n"
+                    "    start netd\n"
+                )
+                with open(netd_rc, "w", encoding="utf-8") as f:
+                    f.write(nrc_text)
+            Logger.success("  [-] Patched netd.rc: enabled netd service and added load-bpf-programs triggers")
 
         # Disable bootchecker to prevent infinite reset rescueparty reboot
         bootchecker_rc = sys_root / "system/etc/init/bootchecker.rc"
@@ -969,16 +986,18 @@ class PortEngine:
                     "on early-init\n    chmod 0666 /dev/ion\n    chown system system /dev/ion\n    chmod 0666 /dev/qseecom\n    chown system drmrpc /dev/qseecom\n"
                 )
 
-            # Ensure bpf.progs_loaded is set so suspend-service, GpuMem, GpuWork, etc. don't block
+            # Ensure bpf.progs_loaded is set and netd is started
             init_text = init_text.replace(
                 "    trigger load-bpf-programs\n",
-                "    trigger load-bpf-programs\n    setprop bpf.progs_loaded 1\n    setprop bpf.progs_loaded.netd 1\n"
+                "    trigger load-bpf-programs\n    setprop bpf.progs_loaded 1\n    setprop bpf.progs_loaded.netd 1\n    start netd\n"
             )
-            # Early ADB on boot
-            if "setprop sys.usb.config mtp,adb" not in init_text:
+            # Ensure standalone ADB on boot
+            init_text = init_text.replace("setprop persist.sys.usb.config mtp,adb", "setprop persist.sys.usb.config adb")
+            init_text = init_text.replace("setprop sys.usb.config mtp,adb", "setprop sys.usb.config adb")
+            if "setprop sys.usb.config adb" not in init_text:
                 init_text = init_text.replace(
                     "on boot\n",
-                    "on boot\n    setprop persist.sys.usb.config mtp,adb\n    setprop sys.usb.config mtp,adb\n"
+                    "on boot\n    setprop persist.sys.usb.config adb\n    setprop sys.usb.config adb\n    start netd\n"
                 )
 
             # Pre-set keystore.module_hash.sent true so init never deadlocks waiting for KeyMint AIDL on Keymaster 4.0 vendor
@@ -1325,11 +1344,14 @@ class PortEngine:
 
         # 9. Build.prop Tweaks & NEVA Branding
         Logger.info("Injecting build.prop optimizations, Knox bypass, and ADB enablement...")
-        prop_files = list(self.fs_dir.glob("**/build.prop"))
+        prop_files = list(self.fs_dir.glob("**/build.prop")) + list(self.fs_dir.glob("**/default.prop"))
         tweaks_str = "\n" + "\n".join(self.config.get("build_prop_tweaks", [])) + "\n"
 
         for prop in prop_files:
             Logger.info(f"  [-] Modifying {prop.relative_to(self.fs_dir)}")
+            self.patch_file_content(prop, r'^persist\.sys\.usb\.config=.*$', 'persist.sys.usb.config=adb')
+            self.patch_file_content(prop, r'^ro\.adb\.secure=.*$', 'ro.adb.secure=0')
+            self.patch_file_content(prop, r'^ro\.debuggable=.*$', 'ro.debuggable=1')
             with open(prop, "r", encoding="utf-8", errors="ignore") as f:
                 p_text = f.read()
             if " | NevaOS" not in p_text:
