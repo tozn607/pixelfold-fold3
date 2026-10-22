@@ -24,6 +24,8 @@ import shutil
 import glob
 import re
 import struct
+import hashlib
+import zlib
 import subprocess
 import zipfile
 import tarfile
@@ -545,6 +547,193 @@ class PortEngine:
 
         self.checkpoint.mark_done("stage_unpack_fs")
 
+    # --- DEX bytecode helpers ----------------------------------------------
+    # Android 17's Rust zygote aborts when it cannot apply the memory/freezer
+    # task profiles to a Chromium AppZygote child, and system_server then blocks
+    # in waitForConnectionToZygote until the watchdog soft-reboots the device.
+    # AppZygote is only a Chromium preload optimisation, so force
+    # ProcessList.startProcess() onto the normal zygote path by turning the
+    # `if-eqz v18, :cond_normal` guard into an unconditional `goto/16`.
+
+    @staticmethod
+    def _dex_uleb128(data, off):
+        result = 0
+        shift = 0
+        while True:
+            if off >= len(data):
+                raise ValueError("truncated uleb128")
+            b = data[off]
+            off += 1
+            result |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                return result, off
+            shift += 7
+            if shift > 35:
+                raise ValueError("invalid uleb128")
+
+    @staticmethod
+    def _dex_read_strings(data):
+        count, off = struct.unpack_from("<II", data, 56)
+        strings = []
+        for i in range(count):
+            s_off, = struct.unpack_from("<I", data, off + 4 * i)
+            _, p = PortEngine._dex_uleb128(data, s_off)
+            end = data.index(b"\x00", p)
+            strings.append(data[p:end].decode("utf-8", "replace"))
+        return strings
+
+    def _dex_find_code_items(self, data, target_class, target_method):
+        """Yield (method_name, code_off) for target_method in target_class."""
+        strings = self._dex_read_strings(data)
+        type_count, type_off = struct.unpack_from("<II", data, 64)
+        types = []
+        for i in range(type_count):
+            idx, = struct.unpack_from("<I", data, type_off + 4 * i)
+            types.append(strings[idx])
+
+        method_count, method_off = struct.unpack_from("<II", data, 88)
+        methods = []
+        for i in range(method_count):
+            cls_idx, _, name_idx = struct.unpack_from("<HHI", data, method_off + 8 * i)
+            methods.append((types[cls_idx], strings[name_idx]))
+
+        class_count, class_off = struct.unpack_from("<II", data, 96)
+        for i in range(class_count):
+            class_idx, _, _, _, _, _, class_data_off, _ = struct.unpack_from(
+                "<IIIIIIII", data, class_off + 32 * i
+            )
+            if types[class_idx] != target_class or class_data_off == 0:
+                continue
+            p = class_data_off
+            static_fields, p = self._dex_uleb128(data, p)
+            instance_fields, p = self._dex_uleb128(data, p)
+            direct_methods, p = self._dex_uleb128(data, p)
+            virtual_methods, p = self._dex_uleb128(data, p)
+            for _ in range(static_fields + instance_fields):
+                _, p = self._dex_uleb128(data, p)
+                _, p = self._dex_uleb128(data, p)
+            for count in (direct_methods, virtual_methods):
+                # method_idx_diff restarts at zero for each of the two lists.
+                method_idx = 0
+                for _ in range(count):
+                    diff, p = self._dex_uleb128(data, p)
+                    _, p = self._dex_uleb128(data, p)     # access flags
+                    code_off, p = self._dex_uleb128(data, p)
+                    method_idx += diff
+                    if method_idx >= len(methods):
+                        continue
+                    cls, name = methods[method_idx]
+                    if cls == target_class and name == target_method and code_off:
+                        yield name, code_off
+
+    def _dex_bypass_app_zygote(self, dex):
+        """Patch ProcessList.startProcess() to always use the normal zygote.
+
+        Returns (patched_bytes, sites, already_patched).
+        """
+        data = bytearray(dex)
+        if bytes(data[:4]) != b"dex\n":
+            return bytes(dex), 0, False
+
+        sites = 0
+        already = 0
+        for _, code_off in self._dex_find_code_items(
+            data, "Lcom/android/server/am/ProcessList;", "startProcess"
+        ):
+            registers, ins, outs, tries, debug_off, insns_size = struct.unpack_from(
+                "<HHHHII", data, code_off
+            )
+            base = code_off + 16
+            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+            for i, unit in enumerate(insns):
+                offset = struct.unpack("<h", struct.pack("<H", insns[i + 1]))[0] if i + 1 < insns_size else 0
+                target = i + offset
+                if unit == 0x1238 and 0 <= target < insns_size - 1:
+                    # if-eqz v18, :target  (vAA=18)
+                    is_normal_path = (
+                        insns[target] == 0x1202 and insns[target + 1] == 0x0009
+                    )  # move/from16 v18, v9
+                    is_source = (
+                        i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001
+                    )  # move/from16 v18, v1
+                    if is_normal_path and is_source:
+                        insns[i] = 0x0029              # goto/16 :target
+                        sites += 1
+                elif unit == 0x0029 and 0 <= target < insns_size - 1:
+                    if (insns[target] == 0x1202 and insns[target + 1] == 0x0009
+                            and i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001):
+                        already += 1
+            if sites:
+                struct.pack_into(f"<{insns_size}H", data, base, *insns)
+
+        if not sites:
+            return bytes(dex), 0, already > 0
+
+        # Refresh DEX signature (SHA-1) then checksum (Adler-32).
+        data[12:32] = hashlib.sha1(bytes(data[32:])).digest()
+        struct.pack_into("<I", data, 8, zlib.adler32(bytes(data[12:])) & 0xFFFFFFFF)
+        return bytes(data), sites, False
+
+    def patch_services_app_zygote_bypass(self, sys_root):
+        """Rewrite services.jar so Chromium apps never use AppZygote."""
+        services_jar = sys_root / "system/framework/services.jar"
+        if not services_jar.exists():
+            Logger.warn("  [!] services.jar not found; skipping AppZygote bypass")
+            return
+
+        entries = {}
+        patched_dex = None
+        changed = False
+        with zipfile.ZipFile(services_jar, "r") as zin:
+            infos = zin.infolist()
+            for info in infos:
+                entries[info.filename] = zin.read(info.filename)
+
+        dex_names = sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n))
+        for name in dex_names:
+            new_dex, sites, already = self._dex_bypass_app_zygote(entries[name])
+            if sites:
+                entries[name] = new_dex
+                patched_dex = name
+                changed = True
+                Logger.success(
+                    f"  [-] Patched {name} in services.jar: ProcessList.startProcess() now "
+                    f"bypasses AppZygote ({sites} site{'s' if sites != 1 else ''})"
+                )
+                break
+            if already:
+                Logger.info("  [-] services.jar already bypasses AppZygote")
+                patched_dex = name
+                break
+
+        if not patched_dex:
+            Logger.warn("  [!] Could not locate ProcessList.startProcess() AppZygote guard in services.jar")
+            return
+
+        if changed:
+            tmp_jar = WORK_DIR / "services.jar.patched"
+            with zipfile.ZipFile(tmp_jar, "w") as zout:
+                for info in infos:
+                    zout.writestr(info, entries[info.filename])
+            try:
+                os.replace(tmp_jar, services_jar)
+            except OSError:
+                shutil.copyfile(tmp_jar, services_jar)
+                tmp_jar.unlink(missing_ok=True)
+            Logger.success("  [-] Rewrote services.jar with refreshed DEX checksum/signature")
+
+        # The precompiled boot image records the old DEX checksum. Remove the
+        # stale artifacts so ART verifies/JITs the patched jar instead of
+        # rejecting it.
+        oat_dir = sys_root / "system/framework/oat"
+        removed = 0
+        for oat in oat_dir.glob("*/services.*"):
+            if oat.suffix in (".odex", ".vdex", ".art"):
+                oat.unlink(missing_ok=True)
+                removed += 1
+        if removed:
+            Logger.success(f"  [-] Removed {removed} stale services.* oat/vdex/art artifact(s)")
+
     def patch_file_content(self, filepath, pattern, replacement):
         if not filepath.exists():
             return False
@@ -868,6 +1057,14 @@ class PortEngine:
                     with open(prop_f, "a", encoding="utf-8") as f:
                         f.write("\n" + "\n".join(added) + "\n")
                     Logger.success(f"  [-] Added Lahaina vendor SKU properties to {prop_f.name}")
+
+        # 4d. Force Chromium apps off AppZygote. The Android 17 Rust zygote
+        # aborts ("zygote-child" SIGABRT) while applying memory/freezer task
+        # profiles on this 5.4 kernel; system_server then blocks in
+        # waitForConnectionToZygote until the watchdog soft-reboots. AppZygote
+        # is only a preload optimisation, so route startProcess() through the
+        # normal zygote instead.
+        self.patch_services_app_zygote_bypass(sys_root)
 
         # Ensure shell scripts in vendor/bin are executable (0755)
         for sh_file in (vendor_root / "bin").glob("*.sh"):
