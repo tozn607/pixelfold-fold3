@@ -572,8 +572,8 @@ class PortEngine:
                 raise ValueError("invalid uleb128")
 
     @staticmethod
-    def _dex_read_strings(data):
-        count, off = struct.unpack_from("<II", data, 56)
+    def _dex_read_strings(data, header_off=0):
+        count, off = struct.unpack_from("<II", data, header_off + 56)
         strings = []
         for i in range(count):
             s_off, = struct.unpack_from("<I", data, off + 4 * i)
@@ -582,22 +582,48 @@ class PortEngine:
             strings.append(data[p:end].decode("utf-8", "replace"))
         return strings
 
-    def _dex_find_code_items(self, data, target_class, target_method):
+    @staticmethod
+    def _dex_container_headers(data):
+        """Return [(header_off, file_size)] for every dex image in the file.
+
+        Android 15+ (DEX 041) packs several dex images into one `classes.dex`
+        entry: header_size is 0x78, container_size/header_offset live at
+        0x70/0x74 and all images share a single string-id table. Each image
+        keeps its own header, and its checksum/signature only covers
+        [header_off, header_off + file_size) -- *not* the whole entry.
+        A plain dex is a degenerate container of one image at offset 0.
+        """
+        headers = []
+        off = 0
+        total = len(data)
+        while off + 0x70 <= total and bytes(data[off:off + 4]) == b"dex\n":
+            file_size, = struct.unpack_from("<I", data, off + 0x20)
+            header_size, = struct.unpack_from("<I", data, off + 0x24)
+            if header_size < 0x70 or file_size < header_size or off + file_size > total:
+                break
+            headers.append((off, file_size))
+            nxt = off + file_size
+            if nxt <= off:
+                break
+            off = nxt
+        return headers
+
+    def _dex_find_code_items(self, data, header_off, target_class, target_method):
         """Yield (method_name, code_off) for target_method in target_class."""
-        strings = self._dex_read_strings(data)
-        type_count, type_off = struct.unpack_from("<II", data, 64)
+        strings = self._dex_read_strings(data, header_off)
+        type_count, type_off = struct.unpack_from("<II", data, header_off + 64)
         types = []
         for i in range(type_count):
             idx, = struct.unpack_from("<I", data, type_off + 4 * i)
             types.append(strings[idx])
 
-        method_count, method_off = struct.unpack_from("<II", data, 88)
+        method_count, method_off = struct.unpack_from("<II", data, header_off + 88)
         methods = []
         for i in range(method_count):
             cls_idx, _, name_idx = struct.unpack_from("<HHI", data, method_off + 8 * i)
             methods.append((types[cls_idx], strings[name_idx]))
 
-        class_count, class_off = struct.unpack_from("<II", data, 96)
+        class_count, class_off = struct.unpack_from("<II", data, header_off + 96)
         for i in range(class_count):
             class_idx, _, _, _, _, _, class_data_off, _ = struct.unpack_from(
                 "<IIIIIIII", data, class_off + 32 * i
@@ -629,50 +655,65 @@ class PortEngine:
     def _dex_bypass_app_zygote(self, dex):
         """Patch ProcessList.startProcess() to always use the normal zygote.
 
-        Returns (patched_bytes, sites, already_patched).
+        Works on plain dex files and on DEX 041 containers (several dex images
+        sharing one classes.dex). Returns (patched_bytes, sites, already_patched).
         """
         data = bytearray(dex)
-        if bytes(data[:4]) != b"dex\n":
+        headers = self._dex_container_headers(data)
+        if not headers:
             return bytes(dex), 0, False
 
         sites = 0
         already = 0
-        for _, code_off in self._dex_find_code_items(
-            data, "Lcom/android/server/am/ProcessList;", "startProcess"
-        ):
-            registers, ins, outs, tries, debug_off, insns_size = struct.unpack_from(
-                "<HHHHII", data, code_off
+        for header_off, _file_size in headers:
+            for _, code_off in self._dex_find_code_items(
+                data, header_off,
+                "Lcom/android/server/am/ProcessList;", "startProcess"
+            ):
+                registers, ins, outs, tries, debug_off, insns_size = struct.unpack_from(
+                    "<HHHHII", data, code_off
+                )
+                base = code_off + 16
+                insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+                for i, unit in enumerate(insns):
+                    offset = struct.unpack("<h", struct.pack("<H", insns[i + 1]))[0] if i + 1 < insns_size else 0
+                    target = i + offset
+                    if unit == 0x1238 and 0 <= target < insns_size - 1:
+                        # if-eqz v18, :target  (vAA=18)
+                        is_normal_path = (
+                            insns[target] == 0x1202 and insns[target + 1] == 0x0009
+                        )  # move/from16 v18, v9
+                        is_source = (
+                            i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001
+                        )  # move/from16 v18, v1
+                        if is_normal_path and is_source:
+                            insns[i] = 0x0029              # goto/16 :target
+                            sites += 1
+                    elif unit == 0x0029 and 0 <= target < insns_size - 1:
+                        if (insns[target] == 0x1202 and insns[target + 1] == 0x0009
+                                and i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001):
+                            already += 1
+                if sites:
+                    struct.pack_into(f"<{insns_size}H", data, base, *insns)
+
+        if not (sites or already):
+            return bytes(dex), 0, False
+
+        # Refresh every dex image's signature (SHA-1) then checksum (Adler-32).
+        # In a DEX 041 container each image owns only [header_off, header_off +
+        # file_size); using the whole entry here produces "Bad checksum" and
+        # zygote can no longer load com.android.server.SystemServer.
+        # Always rewriting also heals jars patched by older engine versions.
+        for header_off, file_size in headers:
+            end = header_off + file_size
+            data[header_off + 12:header_off + 32] = hashlib.sha1(
+                bytes(data[header_off + 32:end])
+            ).digest()
+            struct.pack_into(
+                "<I", data, header_off + 8,
+                zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF,
             )
-            base = code_off + 16
-            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
-            for i, unit in enumerate(insns):
-                offset = struct.unpack("<h", struct.pack("<H", insns[i + 1]))[0] if i + 1 < insns_size else 0
-                target = i + offset
-                if unit == 0x1238 and 0 <= target < insns_size - 1:
-                    # if-eqz v18, :target  (vAA=18)
-                    is_normal_path = (
-                        insns[target] == 0x1202 and insns[target + 1] == 0x0009
-                    )  # move/from16 v18, v9
-                    is_source = (
-                        i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001
-                    )  # move/from16 v18, v1
-                    if is_normal_path and is_source:
-                        insns[i] = 0x0029              # goto/16 :target
-                        sites += 1
-                elif unit == 0x0029 and 0 <= target < insns_size - 1:
-                    if (insns[target] == 0x1202 and insns[target + 1] == 0x0009
-                            and i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001):
-                        already += 1
-            if sites:
-                struct.pack_into(f"<{insns_size}H", data, base, *insns)
-
-        if not sites:
-            return bytes(dex), 0, already > 0
-
-        # Refresh DEX signature (SHA-1) then checksum (Adler-32).
-        data[12:32] = hashlib.sha1(bytes(data[32:])).digest()
-        struct.pack_into("<I", data, 8, zlib.adler32(bytes(data[12:])) & 0xFFFFFFFF)
-        return bytes(data), sites, False
+        return bytes(data), sites, sites == 0
 
     def patch_services_app_zygote_bypass(self, sys_root):
         """Rewrite services.jar so Chromium apps never use AppZygote."""
@@ -692,19 +733,23 @@ class PortEngine:
         dex_names = sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n))
         for name in dex_names:
             new_dex, sites, already = self._dex_bypass_app_zygote(entries[name])
-            if sites:
+            if not (sites or already):
+                continue
+            if new_dex != entries[name]:
                 entries[name] = new_dex
-                patched_dex = name
                 changed = True
+            patched_dex = name
+            if sites:
                 Logger.success(
                     f"  [-] Patched {name} in services.jar: ProcessList.startProcess() now "
                     f"bypasses AppZygote ({sites} site{'s' if sites != 1 else ''})"
                 )
-                break
-            if already:
-                Logger.info("  [-] services.jar already bypasses AppZygote")
-                patched_dex = name
-                break
+            else:
+                Logger.info(
+                    "  [-] services.jar already bypasses AppZygote"
+                    + (" (refreshed DEX checksums)" if changed else "")
+                )
+            break
 
         if not patched_dex:
             Logger.warn("  [!] Could not locate ProcessList.startProcess() AppZygote guard in services.jar")
