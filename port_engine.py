@@ -1819,22 +1819,33 @@ class PortEngine:
                         uid0_marker, uid0_marker + subtree_writes, 1
                     )
 
-            # zygote_next (Android 17's native app zygote) discards stderr, so a
-            # failing child dies with SIGABRT and leaves no trace. Route its
-            # stdio to the kernel log so the abort reason is visible.
+            # zygote_next (Android 17's native app zygote) uses libcap to walk
+            # every capability number known to Android 17 user space (0..40) and
+            # aborts the child as soon as prctl(PR_CAPBSET_READ/DROP, cap) fails.
+            # Kernels older than 5.9 (Fold3: 5.4, CAP_LAST_CAP=37) reject the
+            # CAP_PERFMON/BPF/CHECKPOINT_RESTORE numbers with EINVAL, so every
+            # native-service child died with SIGABRT before it could attach:
+            #   "Failed to check capability bound: GetCapBoundFailure(EINVAL)"
+            # The AOSP C++ zygote tolerates the same EINVAL, so preload a shim
+            # that reports capabilities this kernel does not implement as absent
+            # and lets the bounding-set drop loop complete.
             zygote_next_rc = sys_root / "system/etc/init/zygote_next.rc"
-            if zygote_next_rc.exists():
+            compat_lib_src = BASE_DIR / "assets" / "zygote_cap_compat" / "libzygote_cap_compat.so"
+            compat_lib_dst = sys_root / "system/lib64/libzygote_cap_compat.so"
+            if zygote_next_rc.exists() and compat_lib_src.exists():
+                compat_lib_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(compat_lib_src, compat_lib_dst)
+                os.chmod(compat_lib_dst, 0o644)
                 rc_text = zygote_next_rc.read_text(encoding="utf-8", errors="ignore")
-                if "stdio_to_kmsg" not in rc_text:
+                if "libzygote_cap_compat.so" not in rc_text:
                     rc_text = rc_text.replace(
                         "    socket zygote_next seqpacket 660 root system\n",
                         "    socket zygote_next seqpacket 660 root system\n"
-                        "    stdio_to_kmsg\n"
-                        "    setenv RUST_BACKTRACE full\n",
+                        "    setenv LD_PRELOAD /system/lib64/libzygote_cap_compat.so\n",
                         1,
                     )
                     zygote_next_rc.write_text(rc_text, encoding="utf-8")
-                    Logger.success("  [-] Routed zygote_next stdio to kmsg for crash diagnostics")
+                    Logger.success("  [-] Installed zygote_next kernel capability compat shim")
 
             # Remove reboot_on_failure from boringssl self test
             init_text = re.sub(r'^[ \t]*reboot_on_failure[ \t]+reboot,boringssl-self-check-failed', r'    # reboot_on_failure reboot,boringssl-self-check-failed', init_text, flags=re.MULTILINE)
