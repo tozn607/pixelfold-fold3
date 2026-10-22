@@ -1721,6 +1721,35 @@ class PortEngine:
                 else:
                     Logger.info("  [-] Cgroups2.Controllers already configured")
 
+        # Linux 5.4 has no schedtune controller. The Fold 3 vendor image still
+        # ships /vendor/etc/cgroups.json declaring it, and init reads that file
+        # in addition to /etc/cgroups.json. The unknown subsystem makes
+        # SetupCgroups fail with EINVAL, which aborts controller activation and
+        # leaves memory.* missing in every per-uid/per-pid cgroup.
+        vendor_cgroups = vendor_root / "etc/cgroups.json"
+        if vendor_cgroups.exists():
+            try:
+                vc_data = json.loads(vendor_cgroups.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                vc_data = {"Cgroups": []}
+            vc_list = vc_data.get("Cgroups", [])
+            supported = [c for c in vc_list if c.get("Controller") != "schedtune"]
+            if len(supported) != len(vc_list):
+                if supported:
+                    vc_data["Cgroups"] = supported
+                    vendor_cgroups.write_text(
+                        json.dumps(vc_data, indent=2) + "\n", encoding="utf-8"
+                    )
+                    Logger.success(
+                        "  [-] Dropped unsupported schedtune controller from /vendor/etc/cgroups.json"
+                    )
+                else:
+                    vendor_cgroups.unlink()
+                    Logger.success(
+                        "  [-] Removed /vendor/etc/cgroups.json "
+                        "(only declared schedtune, absent on Linux 5.4)"
+                    )
+
         apexd_rc = sys_root / "system/etc/init/apexd.rc"
         if apexd_rc.exists():
             self.patch_file_content(apexd_rc, r'^(\s*reboot_on_failure\s+reboot,.*)$', r'    # \1')
@@ -1773,6 +1802,39 @@ class PortEngine:
             )
             if "mkdir /sys/fs/cgroup/system/uid_0" not in init_text:
                 init_text = init_text.replace("    exec_start apexd-bootstrap", apexd_bootstrap_prep, 1)
+
+            # libprocessgroup's activation walk runs before /sys/fs/cgroup/system
+            # and /sys/fs/cgroup/apps exist, so memory never reaches the per-uid
+            # leaves and task profiles silently lose MemSoftLimit/MemSwappiness.
+            # Enable it explicitly once the root hierarchy is mounted; cgroup v2
+            # propagates this to already-created and future children.
+            if "cgroup.subtree_control +memory" not in init_text:
+                uid0_marker = "    chmod 0750 /sys/fs/cgroup/system/uid_0\n"
+                subtree_writes = (
+                    "    write /sys/fs/cgroup/system/cgroup.subtree_control +memory\n"
+                    "    write /sys/fs/cgroup/apps/cgroup.subtree_control +memory\n"
+                )
+                if uid0_marker in init_text:
+                    init_text = init_text.replace(
+                        uid0_marker, uid0_marker + subtree_writes, 1
+                    )
+
+            # zygote_next (Android 17's native app zygote) discards stderr, so a
+            # failing child dies with SIGABRT and leaves no trace. Route its
+            # stdio to the kernel log so the abort reason is visible.
+            zygote_next_rc = sys_root / "system/etc/init/zygote_next.rc"
+            if zygote_next_rc.exists():
+                rc_text = zygote_next_rc.read_text(encoding="utf-8", errors="ignore")
+                if "stdio_to_kmsg" not in rc_text:
+                    rc_text = rc_text.replace(
+                        "    socket zygote_next seqpacket 660 root system\n",
+                        "    socket zygote_next seqpacket 660 root system\n"
+                        "    stdio_to_kmsg\n"
+                        "    setenv RUST_BACKTRACE full\n",
+                        1,
+                    )
+                    zygote_next_rc.write_text(rc_text, encoding="utf-8")
+                    Logger.success("  [-] Routed zygote_next stdio to kmsg for crash diagnostics")
 
             # Remove reboot_on_failure from boringssl self test
             init_text = re.sub(r'^[ \t]*reboot_on_failure[ \t]+reboot,boringssl-self-check-failed', r'    # reboot_on_failure reboot,boringssl-self-check-failed', init_text, flags=re.MULTILINE)
