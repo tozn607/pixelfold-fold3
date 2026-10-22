@@ -808,6 +808,37 @@ class PortEngine:
             self.patch_file_content(vendor_matrix, r'optional="false"', 'optional="true"')
             Logger.success("  [-] Relaxed vendor VINTF compatibility_matrix.xml requirements")
 
+        # 4a. Allow the Fold 3 vendor manifest sepolicy version (30.0) in the Android 17
+        # framework compatibility matrix. The vendor/ODM images still ship 30.0, but the
+        # donor FCM only lists 31.0+. VintfObject.verifyBuildAtBoot() therefore fails with
+        # "Sepolicy version 30.0 doesn't satisify the requirements" and the framework shows
+        # the "There's an internal problem with your device" dialog on every boot.
+        # Treble does not require the runtime kernel to match, so only the sepolicy list
+        # needs the legacy level; the kernel FCM mismatch is not part of verifyBuildAtBoot().
+        for fcm_name in ["compatibility_matrix.device.xml", "compatibility_matrix.xml"]:
+            # In the unpacked system image, "etc" is an absolute symlink to /system/etc
+            # which cannot be followed on the host, so use the real nested system/etc path.
+            fcm_path = sys_root / "system/etc/vintf" / fcm_name
+            if not fcm_path.exists():
+                continue
+            with open(fcm_path, "r", encoding="utf-8", errors="ignore") as f:
+                fcm_text = f.read()
+            if "<sepolicy-version>30.0</sepolicy-version>" in fcm_text:
+                Logger.info(f"  [-] {fcm_name} already accepts sepolicy 30.0")
+                continue
+            new_fcm, count = re.subn(
+                r"(<sepolicy>)",
+                r"\1\n        <sepolicy-version>30.0</sepolicy-version>",
+                fcm_text,
+                count=1,
+            )
+            if count:
+                with open(fcm_path, "w", encoding="utf-8") as f:
+                    f.write(new_fcm)
+                Logger.success(f"  [-] Added sepolicy 30.0 to {fcm_name} (fixes boot compatibility dialog)")
+            else:
+                Logger.warn(f"  [!] Could not locate <sepolicy> block in {fcm_name}")
+
         # 4b. Ensure default /vendor/etc/vintf/manifest.xml exists (Fold 3 Lahaina Snapdragon 888)
         # Qualcomm uses manifest_lahaina.xml and expects init script to set vendor.sku=lahaina;
         # cloning it directly guarantees servicemanager finds the device manifest immediately.
