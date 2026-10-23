@@ -831,6 +831,133 @@ class PortEngine:
             )
         return bytes(data), sites, sites == 0
 
+    def _dex_allow_sub_backlight(self, dex):
+        """Let LightsService expose the Samsung SUB_BACKLIGHT light type.
+
+        LocalDisplayAdapter requests ``LightsManager.getLight(9)`` for the
+        secondary internal panel.  One UI 9's ``LightImpl.isSystemLight()``
+        only whitelists types 0..7 and 11, so type 9 (SUB_BACKLIGHT) never
+        reaches ``mLightsByType`` and the cover display gets a null backlight:
+        its brightness writes are silently dropped.  The vendor light HAL
+        already advertises type 9 (``/sys/class/backlight/panel1-backlight``),
+        so whitelist type 9 as well.  Returns (bytes, sites, already).
+        """
+        data = bytearray(dex)
+        headers = self._dex_container_headers(data)
+        if not headers:
+            return bytes(dex), 0, False
+
+        # Original body, after the two iget instructions:
+        #   const/16 v0, 0xb / if-eq v1, v0, :true
+        #   packed-switch v1, {0..7 -> :true}
+        original = [0x0013, 0x000B, 0x0132, 0x0007, 0x012B, 0x0008, 0x0000]
+        # Replacement: 11 -> true, <= 7 -> true, 9 -> true, everything else
+        # (8, 10, 12+) -> false.  Same instruction count budget as the
+        # original packed switch, padded with nops.
+        replacement = [
+            0x0013, 0x000B,  # const/16 v0, 0xb
+            0x0133, 0x000A,  # if-eq v1, v0, :true
+            0x0013, 0x0007,  # const/16 v0, 0x7
+            0x0137, 0x0006,  # if-le v1, v0, :true
+            0x0013, 0x0009,  # const/16 v0, 0x9
+            0x0133, 0x0004,  # if-eq v1, v0, :false
+            0x1112,          # const/4 v1, 1   (:true)
+            0x010F,          # return v1
+            0x0112,          # const/4 v1, 0   (:false)
+            0x010F,          # return v1
+        ]
+
+        sites = 0
+        already = 0
+        for header_off, _file_size in headers:
+            for _, code_off in self._dex_find_code_items(
+                data, header_off,
+                "Lcom/android/server/lights/LightsService$LightImpl;",
+                "-$$Nest$misSystemLight",
+            ):
+                registers, ins, _outs, _tries, _dbg, insns_size = struct.unpack_from(
+                    "<HHHHII", data, code_off
+                )
+                # p0 is v1 in this synthetic static wrapper.
+                if registers < 2 or ins != 1 or insns_size < 36:
+                    continue
+                base = code_off + 16
+                insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+                if insns[4:11] == original:
+                    insns[4:4 + len(replacement)] = replacement
+                    for i in range(4 + len(replacement), insns_size):
+                        insns[i] = 0x0000
+                    struct.pack_into(f"<{insns_size}H", data, base, *insns)
+                    sites += 1
+                elif insns[4:4 + len(replacement)] == replacement:
+                    already += 1
+
+        if not (sites or already):
+            return bytes(dex), 0, False
+
+        # Refresh every dex image's signature (SHA-1) then checksum (Adler-32).
+        for header_off, file_size in headers:
+            end = header_off + file_size
+            data[header_off + 12:header_off + 32] = hashlib.sha1(
+                bytes(data[header_off + 32:end])
+            ).digest()
+            struct.pack_into(
+                "<I", data, header_off + 8,
+                zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF,
+            )
+        return bytes(data), sites, sites == 0
+
+    def patch_services_sub_backlight(self, sys_root):
+        """Patch services.jar so the cover display's SUB_BACKLIGHT is exposed."""
+        services_jar = sys_root / "system/framework/services.jar"
+        if not services_jar.exists():
+            Logger.warn("  [!] services.jar not found; skipping cover backlight patch")
+            return
+
+        with zipfile.ZipFile(services_jar, "r") as zin:
+            infos = zin.infolist()
+            entries = {info.filename: zin.read(info.filename) for info in infos}
+
+        changed = False
+        patched = False
+        for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
+            new_dex, sites, already = self._dex_allow_sub_backlight(entries[name])
+            if not (sites or already):
+                continue
+            patched = True
+            if new_dex != entries[name]:
+                entries[name] = new_dex
+                changed = True
+            if sites:
+                Logger.success(
+                    f"  [-] Patched {name} in services.jar: SUB_BACKLIGHT light type is exposed"
+                )
+            else:
+                Logger.info("  [-] services.jar already exposes SUB_BACKLIGHT")
+            break
+
+        if not patched:
+            Logger.warn("  [!] Could not locate LightsService$LightImpl.isSystemLight in services.jar")
+            return
+
+        if changed:
+            tmp_jar = WORK_DIR / "services.jar.backlight.patched"
+            with zipfile.ZipFile(tmp_jar, "w") as zout:
+                for info in infos:
+                    zout.writestr(info, entries[info.filename])
+            try:
+                os.replace(tmp_jar, services_jar)
+            except OSError:
+                shutil.copyfile(tmp_jar, services_jar)
+                tmp_jar.unlink(missing_ok=True)
+            Logger.success("  [-] Rewrote services.jar with refreshed DEX checksum/signature")
+
+        # Drop stale boot-image artifacts so ART re-verifies the patched jar.
+        oat_dir = sys_root / "system/framework/oat"
+        for oat in oat_dir.glob("*/services.*"):
+            if oat.suffix in (".odex", ".vdex", ".art"):
+                oat.unlink(missing_ok=True)
+
     def patch_services_cover_display_metrics(self, sys_root):
         """Patch services.jar so the Fold 3 cover display is not upscaled."""
         services_jar = sys_root / "system/framework/services.jar"
@@ -924,25 +1051,20 @@ class PortEngine:
         )
         Logger.success("  [-] Added system/etc/init/neva_fold5.rc (Fold 5 About-phone image)")
 
-        # 3. Brightness: the Fold 3 vendor backlight path does not drive the
-        #    donor brightness pipeline, so the slider is a no-op. The
-        #    canSetBrightnessViaHwc quirk forces BacklightAdapter to use
-        #    SurfaceControl.setDisplayBrightness() on both panels.
+        # 3. Brightness: LocalDisplayAdapter drives the cover panel through
+        #    LightsManager.getLight(9) (SUB_BACKLIGHT), but One UI 9's
+        #    LightsService only whitelists light types 0..7 and 11, so type 9
+        #    is dropped and the cover display ends up with a null backlight.
+        #    Whitelist type 9 in services.jar; the Fold 3 vendor light HAL
+        #    already exposes panel1-backlight as SUB_BACKLIGHT.
+        #    Older builds wrote per-port canSetBrightnessViaHwc quirks, which
+        #    this Samsung DisplayDeviceConfig never reads -- drop them.
         display_cfg_dir = vendor_root / "etc/displayconfig"
-        display_cfg_dir.mkdir(parents=True, exist_ok=True)
-        quirk_xml = (
-            '<?xml version="1.0" encoding="utf-8"?>\n'
-            "<displayConfiguration>\n"
-            "    <quirks>\n"
-            "        <quirk>canSetBrightnessViaHwc</quirk>\n"
-            "    </quirks>\n"
-            "</displayConfiguration>\n"
-        )
         for port in (130, 131):
-            (display_cfg_dir / f"display_port_{port}.xml").write_text(
-                quirk_xml, encoding="utf-8"
-            )
-        Logger.success("  [-] Added display_port_130/131.xml brightness quirks")
+            stale = display_cfg_dir / f"display_port_{port}.xml"
+            if stale.exists():
+                stale.unlink()
+        self.patch_services_sub_backlight(sys_root)
 
         # 4. Cover display scaling: One UI 9 enforces a 320dp minimum cover
         #    width (840px at 420dpi). The Fold 3 cover is 832px, so it was
