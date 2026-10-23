@@ -92,7 +92,8 @@
       "system/system/priv-app/SmartCallProvider",
       "system/system/priv-app/Upday",
       "system/system/priv-app/YourPhone*",
-      "system/system/priv-app/serviceModeApp_FB"
+      "system/system/priv-app/serviceModeApp_FB",
+      "system/system/preload/Facebook_stub_preload"
     ],
     "samsung": [
       "system/system/app/ARCore",
