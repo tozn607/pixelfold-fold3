@@ -779,6 +779,181 @@ class PortEngine:
         if removed:
             Logger.success(f"  [-] Removed {removed} stale services.* oat/vdex/art artifact(s)")
 
+    def _dex_patch_cover_display_metrics(self, dex):
+        """Lower the hardcoded 840px cover-display floor to 832px.
+
+        One UI 9's DisplayContent.updateBaseDisplayMetrics() computes
+        max(320dp * density / 160, 840) and upscales the cover display to that
+        width. The Fold 3 cover is 832px wide, so at 420dpi it was always
+        upscaled to 840x2289. With ro.sf.lcd_density=416 (832px == 320dp) and a
+        832px floor the upscale disappears. Returns (bytes, sites, already).
+        """
+        data = bytearray(dex)
+        headers = self._dex_container_headers(data)
+        if not headers:
+            return bytes(dex), 0, False
+
+        sites = 0
+        already = 0
+        for header_off, _file_size in headers:
+            for _, code_off in self._dex_find_code_items(
+                data, header_off,
+                "Lcom/android/server/wm/DisplayContent;", "updateBaseDisplayMetrics"
+            ):
+                _, _, _, _, _, insns_size = struct.unpack_from(
+                    "<HHHHII", data, code_off
+                )
+                base = code_off + 16
+                insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+                for i in range(1, insns_size - 1):
+                    # float-to-int v0, v0 / const/16 v1, #840 / if-ge v0, v1
+                    if (insns[i] == 0x0113 and (insns[i - 1] & 0xFF) == 0x87):
+                        if insns[i + 1] == 0x0348:
+                            insns[i + 1] = 0x0340  # 840 -> 832
+                            sites += 1
+                        elif insns[i + 1] == 0x0340:
+                            already += 1
+                if sites:
+                    struct.pack_into(f"<{insns_size}H", data, base, *insns)
+
+        if not (sites or already):
+            return bytes(dex), 0, False
+
+        # Refresh every image's signature (SHA-1) then checksum (Adler-32).
+        for header_off, file_size in headers:
+            end = header_off + file_size
+            data[header_off + 12:header_off + 32] = hashlib.sha1(
+                bytes(data[header_off + 32:end])
+            ).digest()
+            struct.pack_into(
+                "<I", data, header_off + 8,
+                zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF,
+            )
+        return bytes(data), sites, sites == 0
+
+    def patch_services_cover_display_metrics(self, sys_root):
+        """Patch services.jar so the Fold 3 cover display is not upscaled."""
+        services_jar = sys_root / "system/framework/services.jar"
+        if not services_jar.exists():
+            Logger.warn("  [!] services.jar not found; skipping cover display metrics patch")
+            return
+
+        with zipfile.ZipFile(services_jar, "r") as zin:
+            infos = zin.infolist()
+            entries = {info.filename: zin.read(info.filename) for info in infos}
+
+        changed = False
+        patched = False
+        for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
+            new_dex, sites, already = self._dex_patch_cover_display_metrics(entries[name])
+            if not (sites or already):
+                continue
+            patched = True
+            if new_dex != entries[name]:
+                entries[name] = new_dex
+                changed = True
+            if sites:
+                Logger.success(
+                    f"  [-] Patched {name} in services.jar: cover display floor 840px -> 832px"
+                )
+            else:
+                Logger.info("  [-] services.jar already has the 832px cover display floor")
+            break
+
+        if not patched:
+            Logger.warn("  [!] Could not locate DisplayContent.updateBaseDisplayMetrics in services.jar")
+            return
+
+        if changed:
+            tmp_jar = WORK_DIR / "services.jar.display.patched"
+            with zipfile.ZipFile(tmp_jar, "w") as zout:
+                for info in infos:
+                    zout.writestr(info, entries[info.filename])
+            try:
+                os.replace(tmp_jar, services_jar)
+            except OSError:
+                shutil.copyfile(tmp_jar, services_jar)
+                tmp_jar.unlink(missing_ok=True)
+            Logger.success("  [-] Rewrote services.jar with refreshed DEX checksum/signature")
+
+        # Drop stale boot-image artifacts so ART re-verifies the patched jar.
+        oat_dir = sys_root / "system/framework/oat"
+        for oat in oat_dir.glob("*/services.*"):
+            if oat.suffix in (".odex", ".vdex", ".art"):
+                oat.unlink(missing_ok=True)
+
+    def apply_fold5_identity_fixes(self, sys_root, vendor_root):
+        """Fold 5 identity and display fixes for the Fold 3 hardware port."""
+        vendor_prop = vendor_root / "build.prop"
+
+        # 1. Setup wizard: NoticeActivity builds "notice_text_<device>" from
+        #    ro.product.vendor.device. The donor only ships the Fold 5 arrays
+        #    (b5q/q5q/q7q), so reporting q2q made the final "Taking care of
+        #    your phone" list empty. Report q5q instead and keep the vendor init
+        #    rules by cloning init.q2q.rc to init.q5q.rc (init.target.rc imports
+        #    init.${ro.product.vendor.device}.rc).
+        if self.patch_file_content(
+            vendor_prop, r'^ro\.product\.vendor\.device=.*$',
+            'ro.product.vendor.device=q5q'
+        ):
+            Logger.success("  [-] Set ro.product.vendor.device=q5q (setup wizard notice arrays)")
+        src_rc = vendor_root / "etc/init/hw/init.q2q.rc"
+        dst_rc = vendor_root / "etc/init/hw/init.q5q.rc"
+        if src_rc.exists() and not dst_rc.exists():
+            shutil.copy2(src_rc, dst_rc)
+            Logger.success("  [-] Cloned vendor init.q2q.rc to init.q5q.rc")
+
+        # 2. About phone device image: Settings asks SCPM for the render that
+        #    matches ril.product_code. The RIL reports the Fold 3 code from EFS,
+        #    so re-assert a Fold 5 code at boot and whenever the RIL updates it.
+        icon_rc = sys_root / "system/etc/init/neva_fold5.rc"
+        icon_rc.parent.mkdir(parents=True, exist_ok=True)
+        icon_rc.write_text(
+            "# NevaOS: make Settings download the Galaxy Z Fold 5 device render.\n"
+            "# The RIL derives ril.product_code from the Fold 3 EFS; override it\n"
+            "# so SCPM/DeviceImageManager requests the SM-F946B image.\n"
+            "on boot\n"
+            "    setprop ril.product_code SM-F946BZKDXXV\n"
+            "\n"
+            "on property:sys.boot_completed=1\n"
+            "    setprop ril.product_code SM-F946BZKDXXV\n"
+            "\n"
+            "on property:ril.product_code=*\n"
+            "    setprop ril.product_code SM-F946BZKDXXV\n",
+            encoding="utf-8",
+        )
+        Logger.success("  [-] Added system/etc/init/neva_fold5.rc (Fold 5 About-phone image)")
+
+        # 3. Brightness: the Fold 3 vendor backlight path does not drive the
+        #    donor brightness pipeline, so the slider is a no-op. The
+        #    canSetBrightnessViaHwc quirk forces BacklightAdapter to use
+        #    SurfaceControl.setDisplayBrightness() on both panels.
+        display_cfg_dir = vendor_root / "etc/displayconfig"
+        display_cfg_dir.mkdir(parents=True, exist_ok=True)
+        quirk_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<displayConfiguration>\n"
+            "    <quirks>\n"
+            "        <quirk>canSetBrightnessViaHwc</quirk>\n"
+            "    </quirks>\n"
+            "</displayConfiguration>\n"
+        )
+        for port in (130, 131):
+            (display_cfg_dir / f"display_port_{port}.xml").write_text(
+                quirk_xml, encoding="utf-8"
+            )
+        Logger.success("  [-] Added display_port_130/131.xml brightness quirks")
+
+        # 4. Cover display scaling: One UI 9 enforces a 320dp minimum cover
+        #    width (840px at 420dpi). The Fold 3 cover is 832px, so it was
+        #    upscaled to 840x2289. At 416dpi 832px is exactly 320dp; also lower
+        #    the hardcoded 840px floor to 832px in services.jar.
+        if self.patch_file_content(
+            vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416'
+        ):
+            Logger.success("  [-] Set ro.sf.lcd_density=416 (832px cover == 320dp)")
+        self.patch_services_cover_display_metrics(sys_root)
+
     def patch_file_content(self, filepath, pattern, replacement):
         if not filepath.exists():
             return False
@@ -1110,6 +1285,10 @@ class PortEngine:
         # is only a preload optimisation, so route startProcess() through the
         # normal zygote instead.
         self.patch_services_app_zygote_bypass(sys_root)
+
+        # 4e. Fold 5 identity fixes: setup-wizard notice panel, About-phone
+        #     device render, cover-display brightness and Fold 3 cover scaling.
+        self.apply_fold5_identity_fixes(sys_root, vendor_root)
 
         # Ensure shell scripts in vendor/bin are executable (0755)
         for sh_file in (vendor_root / "bin").glob("*.sh"):
