@@ -1914,6 +1914,20 @@ class PortEngine:
                     f.write(shell_cache_rules)
                 Logger.success("  [-] Injected ion_device allow rules and permissive domains into plat_sepolicy.cil")
 
+        # 6d0. Developer Options writes persist.logd.logpersistd* from the Settings app
+        # (android.uid.system -> system_app). Without this allow rule the property
+        # write throws a RuntimeException and the whole Developer Options screen dies.
+        if plat_cil.exists():
+            with open(plat_cil, "r", encoding="utf-8", errors="ignore") as f:
+                cil_text = f.read()
+            if "(allow system_app logpersistd_logging_prop (property_service (set)))" not in cil_text:
+                with open(plat_cil, "a", encoding="utf-8") as f:
+                    f.write(
+                        "\n(allow system_app logpersistd_logging_prop (property_service (set)))\n"
+                        "(allow system_app logpersistd_logging_prop (file (read getattr map open)))\n"
+                    )
+                Logger.success("  [-] Allowed system_app to set logpersistd_logging_prop (Developer Options fix)")
+
         # 6d1. Allow init to bind-mount the ringbuf shim over the tethering APEX file.
         if plat_cil.exists():
             with open(plat_cil, "r", encoding="utf-8", errors="ignore") as f:
