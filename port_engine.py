@@ -1043,10 +1043,16 @@ class PortEngine:
             "    setprop ril.product_code SM-F946BZKDXXV\n"
             "\n"
             "on property:sys.boot_completed=1\n"
-            "    setprop ril.product_code SM-F946BZKDXXV\n"
-            "\n"
-            "on property:ril.product_code=*\n"
             "    setprop ril.product_code SM-F946BZKDXXV\n",
+            # NOTE: do NOT add "on property:ril.product_code=*" here.
+            # setprop() notifies the property service even when the new value
+            # equals the old one, so that trigger would re-fire on its own
+            # setprop forever: init processed ~350k actions/min, which floods
+            # logd and rotates every other log buffer away. init has no "!="
+            # operator either (action_parser.cpp only splits on '='), so the
+            # only safe option is to omit the trigger. "on boot" and
+            # boot_completed already run after the RIL has published the code
+            # read from the Fold 3 EFS.
             encoding="utf-8",
         )
         Logger.success("  [-] Added system/etc/init/neva_fold5.rc (Fold 5 About-phone image)")
