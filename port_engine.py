@@ -1091,6 +1091,47 @@ class PortEngine:
             Logger.warn(f"Error patching {filepath}: {e}")
         return False
 
+    # --- Android 17 fake BPF loader stub fix -------------------------------
+    # bpffake pins every netd/tethering program from a single 16-byte
+    # template: "mov r0, 1; exit".  iptables' `-m bpf` treats a non-zero
+    # return value as a match, so the pinned denylist program in netd's
+    # bw_penalty_box chain matches *every* packet and the following
+    # "-j REJECT --reject-with icmp-port-unreachable" rule kills all
+    # cellular traffic on rmnet_data0 (mobile data connects and gets an IP
+    # but nothing can leave the device; Wi-Fi is unaffected because that
+    # chain only matches rmnet_data0).  Returning 0 turns these xt_bpf
+    # matches into harmless no-matches.  The cgroup hooks are never
+    # attached because libnetd_updatable_init is no-op'd, so 0 is safe.
+    BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
+    BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
+
+    def patch_bpfloader_stubs(self, bpfloader_path):
+        """Rewrite the fake loader's shared BPF stub template to return 0."""
+        path = Path(bpfloader_path)
+        if not path.exists():
+            Logger.warn(f"  [!] {path} not found; skipping BPF stub patch")
+            return False
+        data = bytearray(path.read_bytes())
+        count = data.count(self.BPF_STUB_R1)
+        if count != 1:
+            Logger.warn(
+                f"  [!] Expected exactly one BPF stub template in {path.name}, found {count}; "
+                "cellular data may still be rejected by netd's bw_penalty_box"
+            )
+            return False
+        offset = data.find(self.BPF_STUB_R1)
+        data[offset:offset + len(self.BPF_STUB_R1)] = self.BPF_STUB_R0
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, path)
+        Logger.success(
+            "  [-] Patched fake BPF stubs to return 0 (no-match); "
+            "netd bw_penalty_box will no longer REJECT cellular traffic"
+        )
+        return True
+
     # --- Android 17 tethering ringbuf shim ---------------------------------
     # The Android 17 tethering module calls nativeGetLocalNetAccessRingbufFd()
     # during ConnectivityService init. That routine expects the pinned map
@@ -1694,6 +1735,7 @@ class PortEngine:
         if fake_bpf.exists():
             shutil.copy2(fake_bpf, bpfloader_bin)
             os.chmod(bpfloader_bin, 0o755)
+            self.patch_bpfloader_stubs(bpfloader_bin)
             Logger.success("  [-] Installed Neva eBPF loader binary to /system/bin/bpfloader")
 
         # Inject standalone tethering libraries into system/lib64 so netd can dynamically link without APEX delay
