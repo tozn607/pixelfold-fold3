@@ -2288,15 +2288,37 @@ class PortEngine:
                 with open(prop, "a", encoding="utf-8") as f:
                     f.write(tweaks_str)
 
-        # 10. Inject iOS Emoji Font if present
-        emoji_font = BASE_DIR / "NotoColorEmoji.ttf"
-        if emoji_font.exists():
-            Logger.info("Injecting custom emoji font...")
+        # 10. Inject custom (iOS) emoji font if present.
+        # fonts.xml lists SamsungColorEmoji.ttf as the first und-Zsye family,
+        # so overwriting both it and NotoColorEmoji.ttf replaces the stock
+        # Android/Samsung emoji set with the custom font.
+        emoji_font = BASE_DIR / "assets" / "NotoColorEmoji.ttf"
+        if not emoji_font.exists():
+            emoji_font = BASE_DIR / "NotoColorEmoji.ttf"  # legacy location
+        if not emoji_font.exists():
+            Logger.warn("  [!] Custom emoji font not found (assets/NotoColorEmoji.ttf); keeping stock emoji fonts")
+        else:
             font_dir = sys_root / "system/fonts"
-            if font_dir.exists():
-                shutil.copy2(emoji_font, font_dir / "NotoColorEmoji.ttf")
-                shutil.copy2(emoji_font, font_dir / "SamsungColorEmoji.ttf")
-                Logger.success("Emoji fonts injected successfully.")
+            if not font_dir.exists():
+                Logger.warn(f"  [!] Emoji font directory missing: {font_dir}")
+            else:
+                try:
+                    with open(emoji_font, "rb") as ef:
+                        magic = ef.read(4)
+                    # TrueType (0x00010000), 'true', 'OTTO' (CFF), 'ttcf' (collection)
+                    if magic not in (b"\x00\x01\x00\x00", b"true", b"OTTO", b"ttcf"):
+                        raise ValueError(f"invalid font magic {magic!r}")
+                    Logger.info(
+                        f"Injecting custom emoji font ({emoji_font.name}, "
+                        f"{emoji_font.stat().st_size / (1024 ** 2):.1f} MB)..."
+                    )
+                    for dst_name in ("NotoColorEmoji.ttf", "SamsungColorEmoji.ttf"):
+                        dst = font_dir / dst_name
+                        shutil.copy2(emoji_font, dst)
+                        os.chmod(dst, 0o644)
+                    Logger.success("Emoji fonts injected successfully (NotoColorEmoji.ttf + SamsungColorEmoji.ttf).")
+                except Exception as e:
+                    Logger.warn(f"  [!] Emoji font injection failed: {e}")
 
         # 10b. Patch SDHMS (SamsungDeviceHealthManagerService) to silence SSRM warning popup
         sdhms_apk = sys_root / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
