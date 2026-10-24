@@ -2356,7 +2356,11 @@ class PortEngine:
                     )
                     for dst_name in ("NotoColorEmoji.ttf", "SamsungColorEmoji.ttf"):
                         dst = font_dir / dst_name
-                        shutil.copy2(emoji_font, dst)
+                        # copyfile (not copy2): never propagate the asset's macOS
+                        # com.apple.quarantine xattr into the build tree. mkfs.erofs
+                        # on macOS segfaults (exit -11) while finalizing the system
+                        # image if the injected font carries that xattr.
+                        shutil.copyfile(emoji_font, dst)
                         os.chmod(dst, 0o644)
                     Logger.success("Emoji fonts injected successfully (NotoColorEmoji.ttf + SamsungColorEmoji.ttf).")
                 except Exception as e:
