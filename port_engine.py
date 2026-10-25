@@ -344,7 +344,16 @@ class PortEngine:
                 else:
                     shutil.copy2(src, dst)
 
-        # 4. Snapdragon 888 (SM8350) Adreno 660 GameDriver
+        # 4. Fold 3 Boot Animation (.qmg files for main and cover display)
+        media_src = f3_sys / "media"
+        if media_src.exists():
+            media_dst = preserve_dir / "system/media"
+            media_dst.mkdir(parents=True, exist_ok=True)
+            for qmg in media_src.glob("*.qmg"):
+                shutil.copy2(qmg, media_dst / qmg.name)
+                Logger.success(f"Preserved Fold 3 boot animation: {qmg.name}")
+
+        # 5. Snapdragon 888 (SM8350) Adreno 660 GameDriver
         gd = f3_sys / "priv-app/GameDriver-SM8350"
         if gd.exists():
             dst = preserve_dir / "system/priv-app/GameDriver-SM8350"
@@ -1335,12 +1344,12 @@ class PortEngine:
 
         Logger.success(f"Purged {purged_count} bloatware, telemetry, and Knox items total.")
 
-        # 3. Inject Preserved Fold 3 Hardware Files (VNDK v30 APEX, q2q RRO, Camera data, Hardware .so libs, 30.0 SELinux mappings)
+        # 3. Inject Preserved Fold 3 Hardware Files (VNDK v30 APEX, q2q RRO, Camera data, Hardware .so libs, 30.0 SELinux mappings, Boot animation)
         preserve_dir = self.target_part_dir / "fold3_preserve"
         if preserve_dir.exists():
             Logger.info("Injecting preserved Fold 3 hardware adaptation files...")
-            # For camera data and priv-app (GameDriver), allow overwrite
-            for item in ["cameradata", "priv-app"]:
+            # For camera data, priv-app (GameDriver), and boot animation media, allow overwrite
+            for item in ["cameradata", "priv-app", "media"]:
                 p_item = preserve_dir / "system" / item
                 if p_item.exists():
                     self.copy_tree_merge(p_item, sys_root / "system" / item, overwrite=True)
