@@ -2431,6 +2431,41 @@ class PortEngine:
             except Exception as e:
                 Logger.warn(f"Failed to patch SDHMS apk: {e}")
 
+        # 10d. Bundle LibrePods APK as privileged system app
+        librepods_apk_src = BASE_DIR / "librepods" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
+        if not librepods_apk_src.exists():
+            librepods_apk_src = BASE_DIR / ".." / "librepods" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
+        if librepods_apk_src.exists():
+            librepods_dir = prod_root / "priv-app" / "LibrePods"
+            librepods_dir.mkdir(parents=True, exist_ok=True)
+            librepods_apk_dst = librepods_dir / "LibrePods.apk"
+            shutil.copyfile(librepods_apk_src, librepods_apk_dst)
+            os.chmod(librepods_apk_dst, 0o644)
+            Logger.success("  [-] Bundled LibrePods APK in product/priv-app/LibrePods/")
+
+            # Create privapp permissions for LibrePods
+            perm_dir = prod_root / "etc" / "permissions"
+            perm_dir.mkdir(parents=True, exist_ok=True)
+            perm_file = perm_dir / "privapp-permissions-librepods.xml"
+            perm_content = '''<?xml version="1.0" encoding="utf-8"?>
+<!-- LibrePods privileged permissions -->
+<permissions>
+    <privapp-permissions package="me.kavishdevar.librepods">
+        <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
+        <permission name="android.permission.BLUETOOTH_CONNECT" />
+        <permission name="android.permission.BLUETOOTH_SCAN" />
+        <permission name="android.permission.ACCESS_FINE_LOCATION" />
+        <permission name="android.permission.ACCESS_COARSE_LOCATION" />
+        <permission name="android.permission.BLUETOOTH_ADVERTISE" />
+        <permission name="android.permission.BLUETOOTH_MANAGE" />
+    </privapp-permissions>
+</permissions>
+'''
+            perm_file.write_text(perm_content, encoding="utf-8")
+            Logger.success("  [-] Created privapp-permissions-librepods.xml")
+        else:
+            Logger.warn(f"  [!] LibrePods APK not found at {librepods_apk_src}")
+
         # 11. macOS Artifact Sanitization
         Logger.info("Sanitizing macOS artifacts (.DS_Store, ._*) across filesystem trees...")
         for ds in self.fs_dir.glob("**/.DS_Store"):
