@@ -2381,7 +2381,25 @@ class PortEngine:
                 except Exception as e:
                     Logger.warn(f"  [!] Emoji font injection failed: {e}")
 
-        # 10b. Patch SDHMS (SamsungDeviceHealthManagerService) to silence SSRM warning popup
+        # 10b. Add librepods to hidden API whitelist for BluetoothDevice metadata access
+        whitelist_xml = sys_root / "system/etc/sysconfig/hiddenapi-package-whitelist.xml"
+        if whitelist_xml.exists():
+            try:
+                with open(whitelist_xml, "r", encoding="utf-8") as f:
+                    whitelist_content = f.read()
+                if 'me.kavishdevar.librepods' not in whitelist_content:
+                    # Insert before closing </config> tag
+                    whitelist_content = whitelist_content.replace(
+                        '</config>',
+                        '  <hidden-api-whitelisted-app package="me.kavishdevar.librepods" />\n</config>'
+                    )
+                    with open(whitelist_xml, "w", encoding="utf-8") as f:
+                        f.write(whitelist_content)
+                    Logger.success('  [-] Added librepods to hidden API whitelist for Bluetooth metadata access')
+            except Exception as e:
+                Logger.warn(f"Failed to patch hidden API whitelist: {e}")
+
+        # 10c. Patch SDHMS (SamsungDeviceHealthManagerService) to silence SSRM warning popup
         sdhms_apk = sys_root / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
         if sdhms_apk.exists():
             try:
