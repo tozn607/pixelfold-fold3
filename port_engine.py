@@ -1802,6 +1802,33 @@ class PortEngine:
         # Clean temporary workspace
         shutil.rmtree(work_vb, ignore_errors=True)
 
+        # Fix AVB footer: Re-sign the repacked vendor_boot with valid hash footer and flags=3 (disable verity/verification)
+        # so Samsung ABL does not detect an invalid stock signature/hash mismatch and reboot at splash screen
+        avbtool_bin = BASE_DIR / "bin" / "avbtool"
+        avb_key = BASE_DIR / "security" / "avb" / "testkey_rsa4096.pem"
+        subprocess.run(["python3", str(avbtool_bin), "erase_footer", "--image", str(out_vb)], capture_output=True)
+        res_avb = subprocess.run([
+            "python3", str(avbtool_bin), "add_hash_footer",
+            "--image", str(out_vb),
+            "--partition_name", "vendor_boot",
+            "--partition_size", "100663296",
+            "--key", str(avb_key),
+            "--algorithm", "SHA256_RSA4096",
+            "--flags", "3"
+        ], capture_output=True, text=True)
+        if res_avb.returncode == 0:
+            Logger.success("  [-] Signed vendor_boot.img with AVB hash footer (flags=3, verity disabled)")
+        else:
+            Logger.warn(f"  [!] Failed to sign vendor_boot.img with avbtool: {res_avb.stderr}")
+
+        # Also generate blank disabled vbmeta images for users experiencing ABL verification reboot
+        vb_disabled = OUTPUT_DIR / "vbmeta_disabled.img"
+        subprocess.run([
+            "python3", str(avbtool_bin), "make_vbmeta_image",
+            "--flags", "3",
+            "--output", str(vb_disabled)
+        ], capture_output=True)
+
         Logger.success(f"Patched vendor_boot.img created at {out_vb} ({out_vb.stat().st_size / (1024**2):.1f} MB)")
         self.checkpoint.mark_done("stage_patch_vendor_boot")
         return out_vb
