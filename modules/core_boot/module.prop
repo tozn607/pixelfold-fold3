@@ -1,0 +1,6 @@
+id=core_boot
+name=Core Boot & Kernel Adaptation
+author=Neva Team
+description=Disables AVB & encryption in fstab, patches bpfloader stubs & ringbuf shim for 5.4 kernel, and configures core init scripts.
+version=1.0
+order=35

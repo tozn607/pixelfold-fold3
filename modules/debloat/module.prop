@@ -1,0 +1,6 @@
+id=debloat
+name=System & Knox Debloater
+author=Neva Team
+description=Removes Knox containers, bloatware, telemetry, carrier junk, and duplicate RRO overlays.
+version=1.0
+order=5

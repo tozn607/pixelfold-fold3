@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""
+NevaOS Debloat Module
+Removes bloatware, Knox containers, telemetry, carrier bloat, and incompatible services.
+"""
+
+import glob
+import shutil
+from pathlib import Path
+
+
+def apply(context):
+    fs_dir = context["fs_dir"]
+    config = context.get("config", {})
+    logger = context["logger"]
+
+    logger.info("Executing comprehensive debloat...")
+
+    sys_root = fs_dir / "system" / "system"
+    if not sys_root.exists():
+        sys_root = fs_dir / "system"
+
+    prod_root = fs_dir / "product" / "product"
+    if not prod_root.exists():
+        prod_root = fs_dir / "product"
+
+    purged_count = 0
+    debloat_categories = config.get("debloat", {})
+
+    for cat, patterns in debloat_categories.items():
+        cat_purged = 0
+        for pat in patterns:
+            candidate_globs = [str(fs_dir / pat)]
+            if pat.startswith("system/"):
+                candidate_globs.append(str(fs_dir / "system" / pat))
+            elif pat.startswith("product/"):
+                candidate_globs.append(str(fs_dir / "product" / pat))
+            matched = []
+            for cg in candidate_globs:
+                matched.extend(glob.glob(cg))
+            for m in set(matched):
+                m_path = Path(m)
+                if m_path.exists() or m_path.is_symlink():
+                    if m_path.is_dir() and not m_path.is_symlink():
+                        shutil.rmtree(m_path, ignore_errors=True)
+                    else:
+                        m_path.unlink(missing_ok=True)
+                    purged_count += 1
+                    cat_purged += 1
+        if cat_purged > 0:
+            logger.info(f"  [-] Debloated {cat_purged} targets from category '{cat}'")
+
+    # Disable incompatible Qualcomm HAL services from Snapdragon 8 Gen 2 / donor system_ext
+    for qcc_rc in [
+        sys_root / "system_ext/etc/init/vendor.qti.hardware.qccsyshal@1.2-service.rc",
+        sys_root / "system_ext/etc/init/vendor.qti.qccsyshal_aidl-service.rc",
+        fs_dir / "system_ext/system_ext/etc/init/vendor.qti.hardware.qccsyshal@1.2-service.rc",
+        fs_dir / "system_ext/system_ext/etc/init/vendor.qti.qccsyshal_aidl-service.rc",
+    ]:
+        if qcc_rc.exists():
+            qcc_rc.unlink(missing_ok=True)
+            logger.info(f"  [-] Removed incompatible Qualcomm service init script: {qcc_rc.name}")
+
+    # Remove Fold 5 RRO overlay so Fold 3 RRO overlay takes precedence
+    q5q_rro = prod_root / "overlay/framework-res__q5qxxx__auto_generated_rro_product.apk"
+    if q5q_rro.exists():
+        q5q_rro.unlink()
+        logger.info("  [-] Removed Fold 5 q5q RRO product overlay")
+
+    logger.success(f"Purged {purged_count} bloatware, telemetry, and Knox items total.")
+    return True

@@ -1,0 +1,6 @@
+id=fold3_hardware
+name=Fold 3 Hardware Adaptation
+author=Neva Team
+description=Merges system_ext, injects preserved Fold 3 hardware files (VNDK v30, camera, display metrics, sensors), patches VINTF FCM/manifests, and aligns SELinux policies.
+version=1.0
+order=25

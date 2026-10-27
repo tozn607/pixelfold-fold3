@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""
+NevaOS Fold 3 Hardware Adaptation Module
+Adapts Android 17 (One UI 9) Fold 5 system for Galaxy Z Fold 3 (SM-F926B, q2q / Lahaina).
+Includes:
+- system_ext partition merge
+- Preserved Fold 3 hardware files (camera, GameDriver, boot anim, VNDK 30)
+- VINTF FCM & manifest sepolicy 30.0 patches
+- Snapdragon 888 (SM8350) Lahaina vendor properties
+- Cover display 832px scaling and SUB_BACKLIGHT fixes in services.jar
+- Fold 5 identity fixes (About phone image, Setup wizard notices)
+- SELinux CIL & contexts cross-partition alignment
+"""
+
+import os
+import re
+import zlib
+import zipfile
+import hashlib
+import struct
+import shutil
+from pathlib import Path
+from engine.fs_utils import patch_file_content, copy_tree_merge
+
+
+def _dex_uleb128(data, off):
+    res, shift = 0, 0
+    while True:
+        b = data[off]
+        off += 1
+        res |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            break
+        shift += 7
+    return res, off
+
+
+def _dex_read_strings(data, header_off=0):
+    string_ids_size, string_ids_off = struct.unpack_from("<II", data, header_off + 56)
+    strings = []
+    for i in range(string_ids_size):
+        str_data_off = struct.unpack_from("<I", data, header_off + string_ids_off + i * 4)[0]
+        _, off = _dex_uleb128(data, header_off + str_data_off)
+        end = data.find(b"\x00", off)
+        strings.append(data[off:end].decode("utf-8", "ignore"))
+    return strings
+
+
+def _dex_container_headers(data):
+    headers = []
+    off = 0
+    while off + 0x70 <= len(data):
+        magic = data[off:off + 8]
+        if magic.startswith(b"dex\n"):
+            file_size = struct.unpack_from("<I", data, off + 32)[0]
+            if file_size < 0x70 or off + file_size > len(data):
+                break
+            headers.append((off, file_size))
+            off += file_size
+        else:
+            break
+    return headers
+
+
+def _dex_find_code_items(data, header_off, target_class, target_method):
+    strings = _dex_read_strings(data, header_off)
+    str_idx = {s: i for i, s in enumerate(strings)}
+    if target_class not in str_idx or target_method not in str_idx:
+        return []
+    class_str_idx = str_idx[target_class]
+    method_str_idx = str_idx[target_method]
+
+    type_ids_size, type_ids_off = struct.unpack_from("<II", data, header_off + 64)
+    target_type_idx = None
+    for i in range(type_ids_size):
+        if struct.unpack_from("<I", data, header_off + type_ids_off + i * 4)[0] == class_str_idx:
+            target_type_idx = i
+            break
+    if target_type_idx is None:
+        return []
+
+    method_ids_size, method_ids_off = struct.unpack_from("<II", data, header_off + 88)
+    matching_method_indices = set()
+    for i in range(method_ids_size):
+        cls_idx, _, name_idx = struct.unpack_from("<HHI", data, header_off + method_ids_off + i * 8)
+        if cls_idx == target_type_idx and name_idx == method_str_idx:
+            matching_method_indices.add(i)
+    if not matching_method_indices:
+        return []
+
+    class_defs_size, class_defs_off = struct.unpack_from("<II", data, header_off + 96)
+    results = []
+    for i in range(class_defs_size):
+        c_idx, _, _, _, _, _, _, class_data_off = struct.unpack_from("<IIIIIIII", data, header_off + class_defs_off + i * 32)
+        if c_idx != target_type_idx or class_data_off == 0:
+            continue
+        p = header_off + class_data_off
+        static_fields_size, p = _dex_uleb128(data, p)
+        instance_fields_size, p = _dex_uleb128(data, p)
+        direct_methods_size, p = _dex_uleb128(data, p)
+        virtual_methods_size, p = _dex_uleb128(data, p)
+        for _ in range(static_fields_size + instance_fields_size):
+            _, p = _dex_uleb128(data, p)
+            _, p = _dex_uleb128(data, p)
+        for m_count in (direct_methods_size, virtual_methods_size):
+            cur_method_idx = 0
+            for _ in range(m_count):
+                diff, p = _dex_uleb128(data, p)
+                cur_method_idx += diff
+                _, p = _dex_uleb128(data, p)
+                code_off, p = _dex_uleb128(data, p)
+                if cur_method_idx in matching_method_indices and code_off != 0:
+                    results.append((cur_method_idx, header_off + code_off))
+    return results
+
+
+def _dex_patch_cover_display_metrics(dex):
+    data = bytearray(dex)
+    headers = _dex_container_headers(data)
+    if not headers:
+        return bytes(dex), 0, False
+    sites, already = 0, 0
+    for header_off, _ in headers:
+        for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/wm/DisplayContent;", "updateBaseDisplayMetrics"):
+            _, _, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
+            base = code_off + 16
+            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+            for i in range(1, insns_size - 1):
+                if insns[i] == 0x0113 and (insns[i - 1] & 0xFF) == 0x87:
+                    if insns[i + 1] == 0x0348:
+                        insns[i + 1] = 0x0340
+                        sites += 1
+                    elif insns[i + 1] == 0x0340:
+                        already += 1
+            if sites:
+                struct.pack_into(f"<{insns_size}H", data, base, *insns)
+    if not (sites or already):
+        return bytes(dex), 0, False
+    for header_off, file_size in headers:
+        end = header_off + file_size
+        data[header_off + 12:header_off + 32] = hashlib.sha1(bytes(data[header_off + 32:end])).digest()
+        struct.pack_into("<I", data, header_off + 8, zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF)
+    return bytes(data), sites, sites == 0
+
+
+def _dex_allow_sub_backlight(dex):
+    data = bytearray(dex)
+    headers = _dex_container_headers(data)
+    if not headers:
+        return bytes(dex), 0, False
+    original = [0x0013, 0x000B, 0x0132, 0x0007, 0x012B, 0x0008, 0x0000]
+    replacement = [
+        0x0013, 0x000B, 0x0133, 0x000A, 0x0013, 0x0007,
+        0x0137, 0x0006, 0x0013, 0x0009, 0x0133, 0x0004,
+        0x1112, 0x010F, 0x0112, 0x010F,
+    ]
+    sites, already = 0, 0
+    for header_off, _ in headers:
+        for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/lights/LightsService$LightImpl;", "-$$Nest$misSystemLight"):
+            registers, ins, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
+            if registers < 2 or ins != 1 or insns_size < 36:
+                continue
+            base = code_off + 16
+            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+            if insns[4:11] == original:
+                insns[4:4 + len(replacement)] = replacement
+                for i in range(4 + len(replacement), insns_size):
+                    insns[i] = 0x0000
+                struct.pack_into(f"<{insns_size}H", data, base, *insns)
+                sites += 1
+            elif insns[4:4 + len(replacement)] == replacement:
+                already += 1
+    if not (sites or already):
+        return bytes(dex), 0, False
+    for header_off, file_size in headers:
+        end = header_off + file_size
+        data[header_off + 12:header_off + 32] = hashlib.sha1(bytes(data[header_off + 32:end])).digest()
+        struct.pack_into("<I", data, header_off + 8, zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF)
+    return bytes(data), sites, sites == 0
+
+
+def patch_services_sub_backlight(sys_root, logger):
+    services_jar = sys_root / "system" / "framework" / "services.jar"
+    if not services_jar.exists():
+        services_jar = sys_root / "framework" / "services.jar"
+    if not services_jar.exists():
+        return
+    with zipfile.ZipFile(services_jar, "r") as zin:
+        infos = zin.infolist()
+        entries = {info.filename: zin.read(info.filename) for info in infos}
+    changed = False
+    for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
+        new_dex, sites, already = _dex_allow_sub_backlight(entries[name])
+        if not (sites or already):
+            continue
+        if new_dex != entries[name]:
+            entries[name] = new_dex
+            changed = True
+        break
+    if changed:
+        tmp_jar = services_jar.parent / "services.jar.tmp"
+        with zipfile.ZipFile(tmp_jar, "w") as zout:
+            for info in infos:
+                zout.writestr(info, entries[info.filename])
+        shutil.move(tmp_jar, services_jar)
+        logger.success("  [-] Exposed SUB_BACKLIGHT for Fold 3 cover display in services.jar")
+
+
+def patch_services_cover_display_metrics(sys_root, logger):
+    services_jar = sys_root / "system" / "framework" / "services.jar"
+    if not services_jar.exists():
+        services_jar = sys_root / "framework" / "services.jar"
+    if not services_jar.exists():
+        return
+    with zipfile.ZipFile(services_jar, "r") as zin:
+        infos = zin.infolist()
+        entries = {info.filename: zin.read(info.filename) for info in infos}
+    changed = False
+    for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
+        new_dex, sites, already = _dex_patch_cover_display_metrics(entries[name])
+        if not (sites or already):
+            continue
+        if new_dex != entries[name]:
+            entries[name] = new_dex
+            changed = True
+        break
+    if changed:
+        tmp_jar = services_jar.parent / "services.jar.tmp"
+        with zipfile.ZipFile(tmp_jar, "w") as zout:
+            for info in infos:
+                zout.writestr(info, entries[info.filename])
+        shutil.move(tmp_jar, services_jar)
+        logger.success("  [-] Fixed Fold 3 832px cover display scaling in services.jar")
+
+
+def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
+    vendor_prop = vendor_root / "build.prop"
+    patch_file_content(vendor_prop, r'^ro\.product\.vendor\.device=.*$', 'ro.product.vendor.device=q5q')
+    src_rc = vendor_root / "etc/init/hw/init.q2q.rc"
+    dst_rc = vendor_root / "etc/init/hw/init.q5q.rc"
+    if src_rc.exists() and not dst_rc.exists():
+        shutil.copy2(src_rc, dst_rc)
+        logger.success("  [-] Cloned vendor init.q2q.rc to init.q5q.rc")
+
+    icon_rc = sys_root / "system/etc/init/neva_fold5.rc"
+    icon_rc.parent.mkdir(parents=True, exist_ok=True)
+    icon_rc.write_text(
+        "on boot\n"
+        "    setprop ril.product_code SM-F946BZKDXXV\n\n"
+        "on property:sys.boot_completed=1\n"
+        "    setprop ril.product_code SM-F946BZKDXXV\n",
+        encoding="utf-8"
+    )
+
+    display_cfg_dir = vendor_root / "etc/displayconfig"
+    for port in (130, 131):
+        stale = display_cfg_dir / f"display_port_{port}.xml"
+        if stale.exists():
+            stale.unlink()
+
+    patch_services_sub_backlight(sys_root, logger)
+    patch_file_content(vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416')
+    patch_services_cover_display_metrics(sys_root, logger)
+
+
+def apply(context):
+    fs_dir = context["fs_dir"]
+    target_part_dir = context.get("target_part_dir")
+    logger = context["logger"]
+
+    logger.info("Applying Fold 3 Hardware Adaptation...")
+
+    sys_root = fs_dir / "system" / "system"
+    if not sys_root.exists():
+        sys_root = fs_dir / "system"
+
+    prod_root = fs_dir / "product" / "product"
+    if not prod_root.exists():
+        prod_root = fs_dir / "product"
+
+    vendor_root = fs_dir / "vendor" / "vendor"
+    if not vendor_root.exists():
+        vendor_root = fs_dir / "vendor"
+
+    odm_root = fs_dir / "odm" / "odm"
+    if not odm_root.exists():
+        odm_root = fs_dir / "odm"
+
+    # 1. Merge system_ext into system/system/system_ext
+    sys_ext_src = fs_dir / "system_ext" / "system_ext"
+    if not sys_ext_src.exists():
+        sys_ext_src = fs_dir / "system_ext"
+
+    sys_ext_dest = sys_root / "system_ext"
+    if sys_ext_src.exists() and any(sys_ext_src.iterdir()):
+        logger.info("Merging system_ext into system/system/system_ext for Fold 3 compatibility...")
+        sys_ext_dest.mkdir(parents=True, exist_ok=True)
+        for item in sys_ext_src.iterdir():
+            if item.name in ("config", ".DS_Store"):
+                continue
+            dest_path = sys_ext_dest / item.name
+            if not dest_path.exists():
+                if item.is_dir():
+                    shutil.copytree(item, dest_path, symlinks=True)
+                else:
+                    shutil.copy2(item, dest_path, follow_symlinks=False)
+
+    # 2. Inject preserved Fold 3 hardware files
+    if target_part_dir:
+        preserve_dir = target_part_dir / "fold3_preserve"
+        if preserve_dir.exists():
+            logger.info("Injecting preserved Fold 3 hardware adaptation files...")
+            for item in ["cameradata", "priv-app", "media"]:
+                p_item = preserve_dir / "system" / item
+                if p_item.exists():
+                    copy_tree_merge(p_item, sys_root / "system" / item, overwrite=True)
+            c1 = copy_tree_merge(preserve_dir / "system", sys_root / "system", overwrite=False)
+            c2 = copy_tree_merge(preserve_dir / "system_ext", sys_root / "system_ext", overwrite=False)
+            c3 = copy_tree_merge(preserve_dir / "product", prod_root, overwrite=True)
+
+            for part_key, dest_dir in [
+                ("system", sys_root / "system/etc/selinux/mapping"),
+                ("system_ext", sys_root / "system_ext/etc/selinux/mapping"),
+                ("product", prod_root / "etc/selinux/mapping"),
+            ]:
+                src_map = preserve_dir / part_key / "etc/selinux/mapping"
+                if src_map.exists():
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    for f in src_map.glob("30.0*.cil"):
+                        shutil.copy2(f, dest_dir / f.name)
+                        logger.success(f"  [-] Injected Treble mapping: {part_key}/etc/selinux/mapping/{f.name}")
+
+            logger.success(f"Injected {c1 + c2 + c3} Fold 3 hardware files.")
+
+    # 3. VINTF manifest & VNDK v30 compatibility
+    sysext_manifest = sys_root / "system_ext/etc/vintf/manifest.xml"
+    if sysext_manifest.exists():
+        with open(sysext_manifest, "r", encoding="utf-8") as f:
+            m_content = f.read()
+        if "<version>30</version>" not in m_content:
+            m_content = m_content.replace(
+                "<vendor-ndk>\n        <version>33</version>\n    </vendor-ndk>",
+                "<vendor-ndk>\n        <version>30</version>\n    </vendor-ndk>\n    <vendor-ndk>\n        <version>33</version>\n    </vendor-ndk>"
+            )
+            with open(sysext_manifest, "w", encoding="utf-8") as f:
+                f.write(m_content)
+            logger.success("  [-] Added <vendor-ndk><version>30</version></vendor-ndk> to system_ext VINTF manifest")
+
+    vendor_matrix = vendor_root / "etc/vintf/compatibility_matrix.xml"
+    if vendor_matrix.exists():
+        patch_file_content(vendor_matrix, r'optional="false"', 'optional="true"')
+
+    for fcm_name in ["compatibility_matrix.device.xml", "compatibility_matrix.xml"]:
+        fcm_path = sys_root / "system/etc/vintf" / fcm_name
+        if not fcm_path.exists():
+            continue
+        with open(fcm_path, "r", encoding="utf-8", errors="ignore") as f:
+            fcm_text = f.read()
+        if "<sepolicy-version>30.0</sepolicy-version>" not in fcm_text:
+            new_fcm, count = re.subn(
+                r"(<sepolicy>)",
+                r"\1\n        <sepolicy-version>30.0</sepolicy-version>",
+                fcm_text,
+                count=1,
+            )
+            if count:
+                with open(fcm_path, "w", encoding="utf-8") as f:
+                    f.write(new_fcm)
+                logger.success(f"  [-] Added sepolicy 30.0 to {fcm_name}")
+
+    vintf_dir = vendor_root / "etc/vintf"
+    lahaina_manifest = vintf_dir / "manifest_lahaina.xml"
+    default_manifest = vintf_dir / "manifest.xml"
+    if lahaina_manifest.exists():
+        shutil.copy2(lahaina_manifest, default_manifest)
+        logger.success("  [-] Cloned manifest_lahaina.xml to default vendor manifest.xml")
+
+    # 4. Hardcode Qualcomm SoC properties for Lahaina
+    vendor_props_to_add = [
+        "ro.vendor.qti.soc_name=lahaina",
+        "ro.vendor.qti.soc_model=SM8350",
+        "ro.boot.product.vendor.sku=lahaina",
+    ]
+    for prop_f in [vendor_root / "build.prop", vendor_root / "default.prop"]:
+        if prop_f.exists():
+            with open(prop_f, "r", encoding="utf-8", errors="ignore") as f:
+                p_content = f.read()
+            added = [p for p in vendor_props_to_add if p.split("=")[0] not in p_content]
+            if added:
+                with open(prop_f, "a", encoding="utf-8") as f:
+                    f.write("\n" + "\n".join(added) + "\n")
+
+    # 5. Fold 5 identity and cover display fixes
+    apply_fold5_identity_fixes(sys_root, vendor_root, logger)
+
+    # 6. SELinux CIL & contexts fixes
+    cil_30 = sys_root / "system_ext/etc/selinux/mapping/30.0.cil"
+    if cil_30.exists():
+        with open(cil_30, "r", encoding="utf-8") as f:
+            cil_text = f.read()
+        if "(typeattribute vendor_smcinvoke_device_30_0)" not in cil_text:
+            cil_text = "(typeattribute vendor_smcinvoke_device_30_0)\n" + cil_text
+            with open(cil_30, "w", encoding="utf-8") as f:
+                f.write(cil_text)
+
+    for precomp in odm_root.glob("etc/selinux/precompiled_sepolicy*"):
+        precomp.unlink(missing_ok=True)
+
+    sysext_prop_ctx = sys_root / "system_ext/etc/selinux/system_ext_property_contexts"
+    if sysext_prop_ctx.exists():
+        patch_file_content(
+            sysext_prop_ctx,
+            r'^(init\.svc\.vendor\.wvkprov_server_hal\s+.*)$',
+            r'# \1'
+        )
+
+    # 7. Patch vendor hardware init scripts for cgroup freezer permissions
+    for q2q_rc in [vendor_root / "etc/init/hw/init.q2q.rc", vendor_root / "etc/init/init.q2q.rc"]:
+        if q2q_rc.exists():
+            patch_file_content(q2q_rc, r'/sys/fs/cgroup/freezer/cgroup\.procs', '/dev/null')
+
+    return True
