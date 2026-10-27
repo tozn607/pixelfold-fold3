@@ -121,7 +121,7 @@ def apply(context):
             "--output", str(pubkey)
         ], check=True)
 
-        # Build unsigned APEX archive (STORED payload, DEFLATED rest)
+        # Build unsigned APEX archive (STORED payload, resources.arsc, pubkey; DEFLATED rest)
         unsigned_apex = tdp / "com.android.bt.apex.unsigned"
         with zipfile.ZipFile(unsigned_apex, "w") as zout:
             for item in (tdp / "apex_extracted").rglob("*"):
@@ -129,7 +129,12 @@ def apply(context):
                     arcname = item.relative_to(tdp / "apex_extracted").as_posix()
                     if arcname.startswith("META-INF/"):
                         continue
-                    compress = zipfile.ZIP_STORED if arcname == "apex_payload.img" else zipfile.ZIP_DEFLATED
+                    # Android SDK 30+ requires resources.arsc to be stored uncompressed
+                    # and aligned on a 4-byte boundary.
+                    if arcname in ["apex_payload.img", "resources.arsc", "apex_pubkey"] or arcname.endswith(".gz"):
+                        compress = zipfile.ZIP_STORED
+                    else:
+                        compress = zipfile.ZIP_DEFLATED
                     zout.write(item, arcname, compress_type=compress)
 
         # Sign APEX
