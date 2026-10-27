@@ -136,6 +136,7 @@ def apply(context):
                 spu.write_text(new_spu, encoding="utf-8")
                 modified = True
 
+        # 1. Patch PackageManagerServiceUtils.smali
         content = pmsu.read_text(encoding="utf-8")
         method_pattern = r"\.method public static compareSignatureArrays\(\[Landroid/content/pm/Signature;\[Landroid/content/pm/Signature;\)I.*?\n\.end method"
         clean_method = f""".method public static compareSignatureArrays([Landroid/content/pm/Signature;[Landroid/content/pm/Signature;)I
@@ -267,9 +268,155 @@ def apply(context):
 .end method"""
 
         new_content = re.sub(method_pattern, clean_method, content, flags=re.DOTALL)
+
+        # Patch canJoinSharedUserId
+        join_target = """.method public static canJoinSharedUserId(Ljava/lang/String;Landroid/content/pm/SigningDetails;Lcom/android/server/pm/SharedUserSetting;I)Z
+    .locals 6"""
+        join_replacement = f""".method public static canJoinSharedUserId(Ljava/lang/String;Landroid/content/pm/SigningDetails;Lcom/android/server/pm/SharedUserSetting;I)Z
+    .locals 6
+
+    # NevaOS bypass
+    if-eqz p0, :cond_neva_join_check_p1
+
+    const-string v0, "com.android.settings"
+
+    invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_neva_join_check_p1
+
+    const/4 v0, 0x1
+
+    return v0
+
+    :cond_neva_join_check_p1
+    if-eqz p1, :cond_neva_join_done
+
+    invoke-virtual {{p1}}, Landroid/content/pm/SigningDetails;->getSignatures()[Landroid/content/pm/Signature;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_neva_join_done
+
+    array-length v1, v0
+
+    if-lez v1, :cond_neva_join_done
+
+    const/4 v1, 0x0
+
+    aget-object v0, v0, v1
+
+    invoke-virtual {{v0}}, Landroid/content/pm/Signature;->toCharsString()Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "{cert_hex}"
+
+    invoke-virtual {{v1, v0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_neva_join_done
+
+    const/4 v0, 0x1
+
+    return v0
+
+    :cond_neva_join_done"""
+        if "cond_neva_join_check_p1" not in new_content and join_target in new_content:
+            new_content = new_content.replace(join_target, join_replacement, 1)
+
+        # Patch verifySignatures
+        verify_target = """.method public static verifySignatures(Lcom/android/server/pm/PackageSetting;Lcom/android/server/pm/SharedUserSetting;Lcom/android/server/pm/PackageSetting;Landroid/content/pm/SigningDetails;ZZZ)Z
+    .locals 7
+
+    iget-object v0, p0, Lcom/android/server/pm/PackageSetting;->mName:Ljava/lang/String;"""
+        verify_replacement = f""".method public static verifySignatures(Lcom/android/server/pm/PackageSetting;Lcom/android/server/pm/SharedUserSetting;Lcom/android/server/pm/PackageSetting;Landroid/content/pm/SigningDetails;ZZZ)Z
+    .locals 7
+
+    # NevaOS bypass
+    if-eqz p0, :cond_neva_check_p3
+
+    iget-object v0, p0, Lcom/android/server/pm/PackageSetting;->mName:Ljava/lang/String;
+
+    if-eqz v0, :cond_neva_check_p3
+
+    const-string v1, "com.android.settings"
+
+    invoke-virtual {{v1, v0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_neva_check_p3
+
+    const/4 v0, 0x0
+
+    return v0
+
+    :cond_neva_check_p3
+    if-eqz p3, :cond_neva_done
+
+    invoke-virtual {{p3}}, Landroid/content/pm/SigningDetails;->getSignatures()[Landroid/content/pm/Signature;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_neva_done
+
+    array-length v1, v0
+
+    if-lez v1, :cond_neva_done
+
+    const/4 v1, 0x0
+
+    aget-object v0, v0, v1
+
+    invoke-virtual {{v0}}, Landroid/content/pm/Signature;->toCharsString()Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "{cert_hex}"
+
+    invoke-virtual {{v1, v0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-eqz v0, :cond_neva_done
+
+    const/4 v0, 0x0
+
+    return v0
+
+    :cond_neva_done
+    iget-object v0, p0, Lcom/android/server/pm/PackageSetting;->mName:Ljava/lang/String;"""
+        if "cond_neva_check_p3" not in new_content and verify_target in new_content:
+            new_content = new_content.replace(verify_target, verify_replacement, 1)
+
         if new_content != content:
             pmsu.write_text(new_content, encoding="utf-8")
             modified = True
+
+        # 2. Patch ReconcilePackageUtils.smali
+        rpu = out_dir / "smali_classes2" / "com" / "android" / "server" / "pm" / "ReconcilePackageUtils.smali"
+        if rpu.exists():
+            rpu_text = rpu.read_text(encoding="utf-8")
+            if "cond_neva_keep_su_sigs" not in rpu_text:
+                rpu_pattern = re.compile(
+                    r'(invoke-static \{v0, v3, v15, v11\}, Lcom/android/server/pm/PackageManagerServiceUtils;->canJoinSharedUserId\(Ljava/lang/String;Landroid/content/pm/SigningDetails;Lcom/android/server/pm/SharedUserSetting;I\)Z\s+move-result v0\s+)if-nez v0, :cond_1e.*?(:cond_1e\s+)(iget-object v0, v15, Lcom/android/server/pm/SharedUserSetting;->signatures:Lcom/android/server/pm/PackageSignatures;\s+invoke-interface/range \{v24 \.\. v24\}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails\(\)Landroid/content/pm/SigningDetails;\s+move-result-object v3\s+iput-object v3, v0, Lcom/android/server/pm/PackageSignatures;->mSigningDetails:Landroid/content/pm/SigningDetails;\s+sget-object v0, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;\s+iput-object v0, v15, Lcom/android/server/pm/SharedUserSetting;->signaturesChanged:Ljava/lang/Boolean;\s+goto :goto_1a)',
+                    re.DOTALL
+                )
+                def rpu_repl(m):
+                    return (
+                        m.group(1)
+                        + "if-nez v0, :cond_1e\n\n    goto :goto_1a\n\n    :cond_1d\n    const/4 v11, 0x2\n\n    "
+                        + m.group(2)
+                        + "invoke-interface/range {v24 .. v24}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getPackageName()Ljava/lang/String;\n\n    move-result-object v0\n\n    const-string v3, \"com.android.settings\"\n\n    invoke-virtual {v3, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z\n\n    move-result v0\n\n    if-eqz v0, :cond_neva_keep_su_sigs\n\n    goto :goto_1a\n\n    :cond_neva_keep_su_sigs\n    "
+                        + m.group(3)
+                    )
+                new_rpu_text, count = rpu_pattern.subn(rpu_repl, rpu_text)
+                if count > 0:
+                    rpu.write_text(new_rpu_text, encoding="utf-8")
+                    modified = True
 
         if not modified:
             logger.info("  [-] services.jar already has clean custom platform signature hook.")
