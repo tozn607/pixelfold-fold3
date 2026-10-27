@@ -14,6 +14,7 @@ Applies toggleable system-level hooks to framework.jar and services.jar:
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -303,47 +304,161 @@ def apply_framework_mods(decoded_dir: Path, smali_hooks_dir: Path, logger) -> bo
     if sff_list:
         p = sff_list[0]
         c = p.read_text(encoding="utf-8")
-        # getBoolean(Ljava/lang/String;)Z
-        c = c.replace(
-            ".method public whitelist getBoolean(Ljava/lang/String;)Z\n    .locals 1\n",
-            ".method public whitelist getBoolean(Ljava/lang/String;)Z\n    .locals 2\n"
-        )
-        c = c.replace(
-            "invoke-static {p1}, Lio/nevaos/neva/FloatingFeatureHooks;->onGetBoolean(Ljava/lang/String;)Ljava/lang/Boolean;",
-            "# already hooked"
-        )
-        target_sff_b = "    :cond_0\n    iget-object p0, p0, Lcom/samsung/android/feature/SemFloatingFeature;->mFeatureList:Ljava/util/Hashtable;"
-        repl_sff_b = """    :cond_0
-    invoke-static {p1}, Lio/nevaos/neva/FloatingFeatureHooks;->onGetBoolean(Ljava/lang/String;)Ljava/lang/Boolean;
-    move-result-object v1
-    if-eqz v1, :cond_sff_b_orig
-    invoke-virtual {v1}, Ljava/lang/Boolean;->booleanValue()Z
-    move-result p0
-    return p0
-    :cond_sff_b_orig
-    iget-object p0, p0, Lcom/samsung/android/feature/SemFloatingFeature;->mFeatureList:Ljava/util/Hashtable;"""
-        c = c.replace(target_sff_b, repl_sff_b, 1)
 
-        # getString(Ljava/lang/String;)Ljava/lang/String;
-        c = c.replace(
-            ".method public whitelist getString(Ljava/lang/String;)Ljava/lang/String;\n    .locals 1\n",
-            ".method public whitelist getString(Ljava/lang/String;)Ljava/lang/String;\n    .locals 2\n"
-        )
-        target_sff_s = "    :cond_0\n    iget-object p0, p0, Lcom/samsung/android/feature/SemFloatingFeature;->mFeatureList:Ljava/util/Hashtable;\n\n    invoke-virtual {p0, p1}, Ljava/util/Hashtable;->get(Ljava/lang/Object;)Ljava/lang/Object;\n\n    move-result-object p0\n\n    check-cast p0, Ljava/lang/String;"
-        repl_sff_s = """    :cond_0
-    invoke-static {p1}, Lio/nevaos/neva/FloatingFeatureHooks;->onGetString(Ljava/lang/String;)Ljava/lang/String;
+        new_get_boolean = """.method public whitelist getBoolean(Ljava/lang/String;)Z
+    .locals 2
+
+    const/4 v0, 0x0
+
+    if-nez p1, :cond_0
+
+    const-string p0, "The first argument of getBoolean() cannot be null."
+
+    invoke-static {p0}, Lcom/samsung/android/feature/SemFloatingFeature;->loge(Ljava/lang/Object;)V
+
+    return v0
+
+    :cond_0
+    invoke-static {p1}, Lio/nevaos/neva/FloatingFeatureHooks;->onGetBoolean(Ljava/lang/String;)Ljava/lang/Boolean;
+
     move-result-object v1
-    if-eqz v1, :cond_sff_s_orig
-    return-object v1
-    :cond_sff_s_orig
+
+    if-eqz v1, :cond_1
+
+    invoke-virtual {v1}, Ljava/lang/Boolean;->booleanValue()Z
+
+    move-result p0
+
+    return p0
+
+    :cond_1
     iget-object p0, p0, Lcom/samsung/android/feature/SemFloatingFeature;->mFeatureList:Ljava/util/Hashtable;
 
     invoke-virtual {p0, p1}, Ljava/util/Hashtable;->get(Ljava/lang/Object;)Ljava/lang/Object;
 
     move-result-object p0
 
-    check-cast p0, Ljava/lang/String;"""
-        c = c.replace(target_sff_s, repl_sff_s, 1)
+    check-cast p0, Ljava/lang/String;
+
+    if-nez p0, :cond_2
+
+    return v0
+
+    :cond_2
+    invoke-static {p0}, Ljava/lang/Boolean;->parseBoolean(Ljava/lang/String;)Z
+
+    move-result p0
+
+    return p0
+.end method"""
+
+        new_get_int = """.method public whitelist getInt(Ljava/lang/String;)I
+    .locals 2
+
+    const/4 v0, -0x1
+
+    if-nez p1, :cond_0
+
+    const-string p0, "The first argument of getInt() cannot be null."
+
+    invoke-static {p0}, Lcom/samsung/android/feature/SemFloatingFeature;->loge(Ljava/lang/Object;)V
+
+    return v0
+
+    :cond_0
+    invoke-static {p1}, Lio/nevaos/neva/FloatingFeatureHooks;->onGetInt(Ljava/lang/String;)Ljava/lang/Integer;
+
+    move-result-object v1
+
+    if-eqz v1, :cond_1
+
+    invoke-virtual {v1}, Ljava/lang/Integer;->intValue()I
+
+    move-result p0
+
+    return p0
+
+    :cond_1
+    iget-object p0, p0, Lcom/samsung/android/feature/SemFloatingFeature;->mFeatureList:Ljava/util/Hashtable;
+
+    invoke-virtual {p0, p1}, Ljava/util/Hashtable;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object p0
+
+    check-cast p0, Ljava/lang/String;
+
+    if-nez p0, :cond_2
+
+    return v0
+
+    :cond_2
+    :try_start_0
+    invoke-static {p0}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
+
+    move-result p0
+    :try_end_0
+    .catch Ljava/lang/Exception; {:try_start_0 .. :try_end_0} :catch_0
+
+    return p0
+
+    :catch_0
+    const-string p1, "[%s] cannot be parsed to Integer value"
+
+    filled-new-array {p0}, [Ljava/lang/Object;
+
+    move-result-object p0
+
+    invoke-static {p1, p0}, Ljava/lang/String;->format(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;
+
+    move-result-object p0
+
+    invoke-static {p0}, Lcom/samsung/android/feature/SemFloatingFeature;->loge(Ljava/lang/Object;)V
+
+    return v0
+.end method"""
+
+        new_get_string = """.method public whitelist getString(Ljava/lang/String;)Ljava/lang/String;
+    .locals 2
+
+    const-string v0, ""
+
+    if-nez p1, :cond_0
+
+    const-string p0, "The first argument of getString() cannot be null."
+
+    invoke-static {p0}, Lcom/samsung/android/feature/SemFloatingFeature;->loge(Ljava/lang/Object;)V
+
+    return-object v0
+
+    :cond_0
+    invoke-static {p1}, Lio/nevaos/neva/FloatingFeatureHooks;->onGetString(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v1
+
+    if-eqz v1, :cond_1
+
+    return-object v1
+
+    :cond_1
+    iget-object p0, p0, Lcom/samsung/android/feature/SemFloatingFeature;->mFeatureList:Ljava/util/Hashtable;
+
+    invoke-virtual {p0, p1}, Ljava/util/Hashtable;->get(Ljava/lang/Object;)Ljava/lang/Object;
+
+    move-result-object p0
+
+    check-cast p0, Ljava/lang/String;
+
+    if-nez p0, :cond_2
+
+    return-object v0
+
+    :cond_2
+    return-object p0
+.end method"""
+
+        c = re.sub(r'\.method public whitelist getBoolean\(Ljava/lang/String;\)Z.*?\n\.end method', new_get_boolean, c, flags=re.DOTALL)
+        c = re.sub(r'\.method public whitelist getInt\(Ljava/lang/String;\)I.*?\n\.end method', new_get_int, c, flags=re.DOTALL)
+        c = re.sub(r'\.method public whitelist getString\(Ljava/lang/String;\)Ljava/lang/String;.*?\n\.end method', new_get_string, c, flags=re.DOTALL)
         p.write_text(c, encoding="utf-8")
 
     return True
@@ -592,8 +707,12 @@ def apply(context):
 
     fw_bytes = framework_jar.read_bytes()
     svc_bytes = services_jar.read_bytes()
-    if b"Lio/nevaos/neva/" in fw_bytes and b"neva_allow_downgrade" in svc_bytes:
-        logger.info("  [-] framework.jar and services.jar already contain NevaOS system hooks. Skipping re-patch.")
+    fw_parent = framework_jar.parent
+    if (b"Lio/nevaos/neva/FloatingFeatureHooks;->onGetInt" in fw_bytes and
+        b"neva_allow_downgrade" in svc_bytes and
+        not (fw_parent / "arm64").exists() and
+        not (fw_parent / "arm").exists()):
+        logger.info("  [-] framework.jar and services.jar already contain valid NevaOS system hooks. Skipping re-patch.")
         return True
 
     with tempfile.TemporaryDirectory() as td:
@@ -623,8 +742,16 @@ def apply(context):
             return False
 
         shutil.copy2(dist_fw, framework_jar)
-        for p in framework_jar.parent.glob("framework.jar.*prof"):
-            p.unlink()
+        shutil.rmtree(fw_parent / "arm", ignore_errors=True)
+        shutil.rmtree(fw_parent / "arm64", ignore_errors=True)
+        for p in fw_parent.glob("*.vdex"):
+            p.unlink(missing_ok=True)
+        for p in fw_parent.glob("*.art"):
+            p.unlink(missing_ok=True)
+        for p in fw_parent.glob("*.oat"):
+            p.unlink(missing_ok=True)
+        for p in fw_parent.glob("framework.jar.*prof"):
+            p.unlink(missing_ok=True)
         logger.success(f"framework.jar patched successfully -> {framework_jar.relative_to(fs_dir)}")
 
         # Step 2: services.jar

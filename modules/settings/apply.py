@@ -80,10 +80,11 @@ def apply(context):
     # Check if already patched
     import zipfile
     with zipfile.ZipFile(sec_apk, "r") as z:
-        names = z.namelist()
-        if "res/xml/neva_top_settings.xml" in names or any("neva_logo" in n for n in names):
-            logger.info("  [-] SecSettings.apk already contains NevaOS modifications. Skipping re-patch.")
-            return True
+        for n in z.namelist():
+            if n.endswith(".dex"):
+                if b"Lio/nevaos/neva/" in z.read(n):
+                    logger.info("  [-] SecSettings.apk already contains NevaOS modifications. Skipping re-patch.")
+                    return True
 
     settings_mod_dir = Path(__file__).resolve().parent / "SecSettings.apk"
 

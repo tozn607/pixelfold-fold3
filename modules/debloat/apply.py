@@ -67,5 +67,33 @@ def apply(context):
         q5q_rro.unlink()
         logger.info("  [-] Removed Fold 5 q5q RRO product overlay")
 
+    # Clean stale dexpreopt boot images, oat directories, and vdex files (UN1CA debloat parity)
+    # Required whenever framework.jar or system components are modified
+    logger.info("  [*] Purging stale dexpreopt boot caches and oat directories...")
+    fw_dir = sys_root / "framework"
+    if not fw_dir.exists():
+        fw_dir = fs_dir / "system" / "system" / "framework"
+
+    if fw_dir.exists():
+        shutil.rmtree(fw_dir / "arm", ignore_errors=True)
+        shutil.rmtree(fw_dir / "arm64", ignore_errors=True)
+        for vdex in fw_dir.glob("*.vdex"):
+            vdex.unlink(missing_ok=True)
+        for art in fw_dir.glob("*.art"):
+            art.unlink(missing_ok=True)
+        for oat in fw_dir.glob("*.oat"):
+            oat.unlink(missing_ok=True)
+
+    for etc_dir in [sys_root / "etc", fs_dir / "system" / "system" / "etc"]:
+        if etc_dir.exists():
+            (etc_dir / "boot-image.prof").unlink(missing_ok=True)
+            (etc_dir / "boot-image.bprof").unlink(missing_ok=True)
+
+    for part_root in [sys_root, prod_root, fs_dir / "system", fs_dir / "product"]:
+        if part_root.exists():
+            for oat_dir in part_root.glob("**/oat"):
+                if oat_dir.is_dir():
+                    shutil.rmtree(oat_dir, ignore_errors=True)
+
     logger.success(f"Purged {purged_count} bloatware, telemetry, and Knox items total.")
     return True
