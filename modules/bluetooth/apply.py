@@ -44,24 +44,19 @@ def apply(context):
             logger.warn("apex_payload.img not found in com.android.bt.apex")
             return False
 
-        payload_size = payload_img.stat().st_size
-        unpack_dir = tdp / "unpack"
-        unpack_dir.mkdir()
+        avbtool_bin = base_dir / "bin" / "avbtool"
+        avb_key = base_dir / "security" / "avb" / "testkey_rsa4096.pem"
 
-        imgkit_bin = base_dir / "bin" / "imgkit"
-        res = subprocess.run([str(imgkit_bin), "unpack", "-i", str(payload_img), "-o", str(unpack_dir)], capture_output=True, text=True)
-        if res.returncode != 0:
-            logger.warn(f"Failed to unpack apex_payload.img: {res.stderr}")
-            return False
+        # Strip existing AVB footer before in-place binary patching so the ext4
+        # filesystem, inodes, permissions, and SELinux xattrs remain 100% intact.
+        subprocess.run(
+            ["python3", str(avbtool_bin), "erase_footer", "--image", str(payload_img)],
+            capture_output=True, text=True
+        )
 
-        jni_so = unpack_dir / "apex_payload" / "lib64" / "libbluetooth_jni.so"
-        if not jni_so.exists():
-            logger.warn(f"libbluetooth_jni.so not found at {jni_so}")
-            return False
+        data = bytearray(payload_img.read_bytes())
 
-        data = bytearray(jni_so.read_bytes())
-
-        # Patterns for VaultKeeper branch:
+        # Patterns for VaultKeeper branch in lib64/libbluetooth_jni.so:
         # One UI 9 / Android 17:
         # 7ac324: 68 52 52 39 (ldrb w8, [x19, #0x494])
         # 7ac328: 08 53 00 37 (tbnz w8, #0, 0x7acd88)
@@ -70,7 +65,7 @@ def apply(context):
         p_a17 = bytes.fromhex("6852523908530037")
         r_a17 = bytes.fromhex("6852523998020014")
 
-        # Fallback pattern (Android 15 / 16 UN1CA):
+        # Fallback pattern (Android 15 / 16):
         p_legacy = bytes.fromhex("28f7773948050037")
         r_legacy = bytes.fromhex("28f777392a000014")
 
@@ -79,51 +74,28 @@ def apply(context):
         if pos != -1:
             data[pos:pos + len(p_a17)] = r_a17
             patched = True
-            logger.success(f"  [-] Patched libbluetooth_jni.so at 0x{pos:x} (Android 17 VaultKeeper bypass)")
+            logger.success(f"  [-] Patched libbluetooth_jni.so in-place at 0x{pos:x} (Android 17 VaultKeeper bypass)")
         else:
             pos_leg = data.find(p_legacy)
             if pos_leg != -1:
                 data[pos_leg:pos_leg + len(p_legacy)] = r_legacy
                 patched = True
-                logger.success(f"  [-] Patched libbluetooth_jni.so at 0x{pos_leg:x} (Legacy VaultKeeper bypass)")
+                logger.success(f"  [-] Patched libbluetooth_jni.so in-place at 0x{pos_leg:x} (Legacy VaultKeeper bypass)")
             elif r_a17 in data or r_legacy in data:
-                logger.info("  [-] libbluetooth_jni.so already patched")
+                logger.info("  [-] libbluetooth_jni.so already patched in apex_payload.img")
                 patched = True
 
         if not patched:
-            logger.warn("  [!] VaultKeeper pattern not matched in libbluetooth_jni.so")
+            logger.warn("  [!] VaultKeeper pattern not matched in apex_payload.img")
             return False
 
-        jni_so.write_bytes(data)
-
-        # Repack apex_payload.img with headroom
-        fs_cfg = unpack_dir / "config" / "apex_payload_fs_config"
-        fc = unpack_dir / "config" / "apex_payload_file_contexts"
-        repacked_payload = tdp / "repacked_payload.img"
-        target_size = (payload_size + 4 * 1024 * 1024 + 4095) // 4096 * 4096
-
-        cmd_pack = [
-            str(imgkit_bin), "pack",
-            "--type", "ext4",
-            "-s", str(unpack_dir / "apex_payload"),
-            "-o", str(repacked_payload),
-            "-z", str(target_size),
-            "--fs-config", str(fs_cfg),
-            "--file-contexts", str(fc),
-            "-m", "/"
-        ]
-        res_pack = subprocess.run(cmd_pack, capture_output=True, text=True)
-        if res_pack.returncode != 0:
-            logger.warn(f"Failed to repack apex_payload.img: {res_pack.stderr}")
-            return False
+        payload_img.write_bytes(data)
 
         # Compute salt from apex_manifest.pb
         manifest_pb = tdp / "apex_extracted" / "apex_manifest.pb"
         salt = hashlib.sha256(manifest_pb.read_bytes()).hexdigest()
 
-        # Add AVB hashtree footer
-        avbtool_bin = base_dir / "bin" / "avbtool"
-        avb_key = base_dir / "security" / "avb" / "testkey_rsa4096.pem"
+        # Add AVB hashtree footer back to the intact ext4 payload image
         cmd_avb = [
             "python3", str(avbtool_bin),
             "add_hashtree_footer",
@@ -133,7 +105,7 @@ def apply(context):
             "--key", str(avb_key),
             "--prop", "apex.key:com.android.bt",
             "--salt", salt,
-            "--image", str(repacked_payload)
+            "--image", str(payload_img)
         ]
         res_avb = subprocess.run(cmd_avb, capture_output=True, text=True)
         if res_avb.returncode != 0:
@@ -148,9 +120,6 @@ def apply(context):
             "--key", str(avb_key),
             "--output", str(pubkey)
         ], check=True)
-
-        # Replace payload in extracted directory
-        shutil.copy2(repacked_payload, payload_img)
 
         # Build unsigned APEX archive (STORED payload, DEFLATED rest)
         unsigned_apex = tdp / "com.android.bt.apex.unsigned"

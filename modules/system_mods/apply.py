@@ -516,15 +516,18 @@ def apply_services_mods(decoded_dir: Path, logger) -> bool:
     if iph:
         p = iph[0]
         c = p.read_text(encoding="utf-8")
+        broken_iph = "iget-object v3, v14, Lcom/android/server/pm/InstallPackageHelper;->mCustomPlatformSignatures:[Landroid/content/pm/Signature;"
+        fixed_iph = "iget-object v3, v15, Lcom/android/server/pm/InstallPackageHelper;->mCustomPlatformSignatures:[Landroid/content/pm/Signature;"
+        if broken_iph in c:
+            c = c.replace(broken_iph, fixed_iph)
         if "neva_allow_sdkbypass" not in c:
             target_iph = "sget v15, Lcom/android/server/pm/PackageManagerService;->MIN_INSTALLABLE_TARGET_SDK:I\n\n    if-lt v0, v15, :cond_18"
             if target_iph in c:
                 repl_iph = """iget-object v13, v1, Lcom/android/server/pm/InstallPackageHelper;->mContext:Landroid/content/Context;
     invoke-virtual {v13}, Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
     move-result-object v13
-    const-string/jumbo v14, "neva_allow_sdkbypass"
-    const/4 v15, 0x0
-    invoke-static {v13, v14, v15}, Landroid/provider/Settings$System;->getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I
+    const-string/jumbo v15, "neva_allow_sdkbypass"
+    invoke-static {v13, v15, v8}, Landroid/provider/Settings$System;->getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I
     move-result v13
     if-eqz v13, :cond_sdk_check
     goto :goto_12
@@ -533,7 +536,7 @@ def apply_services_mods(decoded_dir: Path, logger) -> bool:
 
     if-lt v0, v15, :cond_18"""
                 c = c.replace(target_iph, repl_iph, 1)
-                p.write_text(c, encoding="utf-8")
+        p.write_text(c, encoding="utf-8")
 
     # 3. WindowManagerService$SettingsObserver.smali (Allow secure screenshot)
     wm_so = list(decoded_dir.glob("smali*/com/android/server/wm/WindowManagerService$SettingsObserver.smali"))

@@ -56,6 +56,62 @@ def apply(context):
             logger.warn(f"PackageManagerServiceUtils.smali not found at {pmsu}")
             return False
 
+        # Clean up any legacy half-applied patch_services_manual.py edits in InstallPackageHelper & ScanPackageUtils
+        iph = out_dir / "smali_classes2" / "com" / "android" / "server" / "pm" / "InstallPackageHelper.smali"
+        if iph.exists():
+            iph_text = iph.read_text(encoding="utf-8")
+            import re
+            iph_text = re.sub(
+                r'\n\s*\.field public final mCustomPlatformSignatures:\[Landroid/content/pm/Signature;\n',
+                '\n', iph_text
+            )
+            iph_text = re.sub(
+                r'\s*const-string p1, "[0-9A-Fa-f]+"\s+filled-new-array \{p1\}, \[Ljava/lang/String;\s+move-result-object p1\s+invoke-static \{p1\}, Lcom/android/server/pm/InstallPackageHelper;->createSignatures\(\[Ljava/lang/String;\)\[Landroid/content/pm/Signature;\s+move-result-object p1\s+iput-object p1, p0, Lcom/android/server/pm/InstallPackageHelper;->mCustomPlatformSignatures:\[Landroid/content/pm/Signature;\n',
+                '\n', iph_text
+            )
+            iph_text = re.sub(
+                r'\s*iget-object v3, v1[45], Lcom/android/server/pm/InstallPackageHelper;->mCustomPlatformSignatures:\[Landroid/content/pm/Signature;\s+invoke-static \{v1, v10, v2, v5, v3\}, Lcom/android/server/pm/ScanPackageUtils;->applyPolicy\(Lcom/android/internal/pm/parsing/pkg/ParsedPackage;ILcom/android/server/pm/pkg/AndroidPackage;Z\[Landroid/content/pm/Signature;\)V',
+                '\n\n    invoke-static {v1, v10, v2, v5}, Lcom/android/server/pm/ScanPackageUtils;->applyPolicy(Lcom/android/internal/pm/parsing/pkg/ParsedPackage;ILcom/android/server/pm/pkg/AndroidPackage;Z)V',
+                iph_text
+            )
+            iph.write_text(iph_text, encoding="utf-8")
+
+        spu = out_dir / "smali_classes2" / "com" / "android" / "server" / "pm" / "ScanPackageUtils.smali"
+        if spu.exists():
+            spu_text = spu.read_text(encoding="utf-8")
+            spu_text = spu_text.replace(
+                ".method public static applyPolicy(Lcom/android/internal/pm/parsing/pkg/ParsedPackage;ILcom/android/server/pm/pkg/AndroidPackage;Z[Landroid/content/pm/Signature;)V",
+                ".method public static applyPolicy(Lcom/android/internal/pm/parsing/pkg/ParsedPackage;ILcom/android/server/pm/pkg/AndroidPackage;Z)V"
+            )
+            import re
+            spu_text = re.sub(
+                r'if-nez p1, :cond_c\s+if-eqz p2, :cond_b\s+invoke-interface \{p2\}, Lcom/android/server/pm/pkg/AndroidPackage;->getSigningDetails\(\)Landroid/content/pm/SigningDetails;\s+move-result-object p1\s+invoke-interface \{p0\}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails\(\)Landroid/content/pm/SigningDetails;\s+move-result-object p2\s+invoke-static \{p1, p2\}, Lcom/android/server/pm/PackageManagerServiceUtils;->compareSignatures\(Landroid/content/pm/SigningDetails;Landroid/content/pm/SigningDetails;\)I\s+move-result p1\s+if-nez p1, :cond_c\s+:cond_b\s+invoke-interface \{p0\}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails\(\)Landroid/content/pm/SigningDetails;\s+move-result-object p1\s+invoke-virtual \{p1\}, Landroid/content/pm/SigningDetails;->getSignatures\(\)\[Landroid/content/pm/Signature;\s+move-result-object p1\s+invoke-static \{p4, p1\}, Lcom/android/server/pm/ScanPackageUtils;->signedWithCustomSignatures\(\[Landroid/content/pm/Signature;\[Landroid/content/pm/Signature;\)Z\s+move-result p1\s+if-eqz p1, :cond_(?:custom_)?d\s+:cond_c\s+move v1, v2\s+:cond_(?:custom_)?d',
+                """if-nez p1, :cond_b
+
+    if-eqz p2, :cond_c
+
+    invoke-interface {p2}, Lcom/android/server/pm/pkg/AndroidPackage;->getSigningDetails()Landroid/content/pm/SigningDetails;
+
+    move-result-object p1
+
+    invoke-interface {p0}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails()Landroid/content/pm/SigningDetails;
+
+    move-result-object p2
+
+    invoke-static {p1, p2}, Lcom/android/server/pm/PackageManagerServiceUtils;->compareSignatures(Landroid/content/pm/SigningDetails;Landroid/content/pm/SigningDetails;)I
+
+    move-result p1
+
+    if-nez p1, :cond_c
+
+    :cond_b
+    move v1, v2
+
+    :cond_c""",
+                spu_text
+            )
+            spu.write_text(spu_text, encoding="utf-8")
+
         content = pmsu.read_text(encoding="utf-8")
         if cert_hex in content:
             logger.info("  [-] services.jar already has custom platform signature hook.")
@@ -69,12 +125,12 @@ def apply(context):
         replacement = f"""{target}
 
     # Custom Platform Signature Bypass for NevaOS
-    if-eqz p0, :cond_check_p1
-    goto :cond_normal_p0
+    if-nez p0, :cond_check_p0
+    goto :cond_check_p1
 
-    :cond_check_p1
+    :cond_check_p0
     array-length v1, p0
-    if-lez v1, :cond_normal_p0
+    if-lez v1, :cond_check_p1
     const/4 v2, 0x0
     aget-object v3, p0, v2
     invoke-virtual {{v3}}, Landroid/content/pm/Signature;->toCharsString()Ljava/lang/String;
@@ -82,15 +138,11 @@ def apply(context):
     const-string v4, "{cert_hex}"
     invoke-virtual {{v4, v3}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
     move-result v3
-    if-eqz v3, :cond_normal_p0
+    if-eqz v3, :cond_check_p1
     return v2
 
-    :cond_normal_p0
-    if-eqz p1, :cond_normal_flow
-    goto :cond_normal_flow
-
-    :cond_normal_flow
-    if-eqz p1, :cond_orig_start
+    :cond_check_p1
+    if-nez p1, :cond_orig_start
     array-length v1, p1
     if-lez v1, :cond_orig_start
     const/4 v2, 0x0
