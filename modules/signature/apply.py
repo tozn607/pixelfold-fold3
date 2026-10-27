@@ -76,6 +76,60 @@ def apply(context):
                 '\n\n    invoke-static {v1, v10, v2, v5}, Lcom/android/server/pm/ScanPackageUtils;->applyPolicy(Lcom/android/internal/pm/parsing/pkg/ParsedPackage;ILcom/android/server/pm/pkg/AndroidPackage;Z)V',
                 new_iph
             )
+
+            # Neuter tryToRecover to prevent Samsung recoveryDecompressedApex reboot loops
+            new_iph = re.sub(
+                r'\.method public static tryToRecover\(Landroid/apex/ApexInfo;\)V.*?\n\.end method',
+                """.method public static tryToRecover(Landroid/apex/ApexInfo;)V
+    .locals 0
+
+    return-void
+.end method""",
+                new_iph,
+                flags=re.DOTALL
+            )
+
+            # Prevent scanApexPackages from aborting on any single apex failure
+            target_scan_abort = r':goto_5\s+invoke-static \{v15\}, Lcom/android/server/pm/InstallPackageHelper;->tryToRecover\(Landroid/apex/ApexInfo;\)V\s+const-string v1, "Failed to scan: "\s+iget-object v2, v15, Landroid/apex/ApexInfo;->modulePath:Ljava/lang/String;\s+invoke-static \{v1, v2, v0\}, Lcom/android/server/pm/PackageUsage\$\$ExternalSyntheticBUOutline0;->m\(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Throwable;\)V\s+return-object v10\s+:cond_5\s+instance-of v0, v4, Lcom/android/server/pm/PackageManagerException;\s+if-eqz v0, :cond_6\s+invoke-static \{v15\}, Lcom/android/server/pm/InstallPackageHelper;->tryToRecover\(Landroid/apex/ApexInfo;\)V\s+const-string/jumbo v0, "Unable to parse: "\s+iget-object v1, v15, Landroid/apex/ApexInfo;->modulePath:Ljava/lang/String;\s+invoke-static \{v0, v1, v4\}, Lcom/android/server/pm/PackageUsage\$\$ExternalSyntheticBUOutline0;->m\(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Throwable;\)V\s+return-object v10\s+:cond_6\s+const-string/jumbo v0, "Unexpected exception occurred while parsing "\s+iget-object v1, v15, Landroid/apex/ApexInfo;->modulePath:Ljava/lang/String;\s+invoke-static \{v0, v1, v4\}, Lcom/android/server/pm/PackageUsage\$\$ExternalSyntheticBUOutline0;->m\(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Throwable;\)V\s+return-object v10'
+            repl_scan_continue = """:goto_5
+    const-string v1, "Failed to scan: "
+
+    iget-object v2, v15, Landroid/apex/ApexInfo;->modulePath:Ljava/lang/String;
+
+    invoke-static {v1, v2, v0}, Lcom/android/server/pm/PackageUsage$$ExternalSyntheticBUOutline0;->m(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Throwable;)V
+
+    add-int/lit8 v13, v13, 0x1
+
+    move-object/from16 v3, p0
+
+    goto :goto_2
+
+    :cond_5
+    const-string/jumbo v0, "Unable to parse: "
+
+    iget-object v1, v15, Landroid/apex/ApexInfo;->modulePath:Ljava/lang/String;
+
+    invoke-static {v0, v1, v4}, Lcom/android/server/pm/PackageUsage$$ExternalSyntheticBUOutline0;->m(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Throwable;)V
+
+    add-int/lit8 v13, v13, 0x1
+
+    move-object/from16 v3, p0
+
+    goto :goto_2
+
+    :cond_6
+    const-string/jumbo v0, "Unexpected exception occurred while parsing "
+
+    iget-object v1, v15, Landroid/apex/ApexInfo;->modulePath:Ljava/lang/String;
+
+    invoke-static {v0, v1, v4}, Lcom/android/server/pm/PackageUsage$$ExternalSyntheticBUOutline0;->m(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Throwable;)V
+
+    add-int/lit8 v13, v13, 0x1
+
+    move-object/from16 v3, p0
+
+    goto :goto_2"""
+            new_iph = re.sub(target_scan_abort, repl_scan_continue, new_iph)
             if new_iph != iph_text:
                 iph.write_text(new_iph, encoding="utf-8")
                 modified = True
