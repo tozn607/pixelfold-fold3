@@ -1,0 +1,6 @@
+id=bluetooth
+name=Bluetooth Knox VaultKeeper Bypass
+author=Neva Team
+description=Bypasses Samsung Knox VaultKeeper in com.android.bt.apex to enable pairing key persistence on custom ROMs
+version=1.0
+order=20
