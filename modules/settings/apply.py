@@ -132,12 +132,12 @@ def apply(context):
             logger.warn(f"apktool d failed: {res_d.stderr}")
             return False
 
-        # 3. Copy smali classes
-        src_smali = settings_mod_dir / "smali_classes4"
-        dst_smali = sec_out / "smali_classes4"
-        if src_smali.exists():
-            logger.info("  [*] Merging NevaOS smali classes into SecSettings...")
-            shutil.copytree(src_smali, dst_smali, dirs_exist_ok=True)
+        # 3. Copy smali classes (including stability fixes and NevaOS classes)
+        logger.info("  [*] Merging NevaOS smali classes and stability fixes into SecSettings...")
+        for smali_dir in sorted(settings_mod_dir.glob("smali*")):
+            if smali_dir.is_dir():
+                dst_smali = sec_out / smali_dir.name
+                shutil.copytree(smali_dir, dst_smali, dirs_exist_ok=True)
 
         # 4. Copy drawables, layout, and xml
         logger.info("  [*] Merging layouts, drawables, and XML preferences...")
@@ -200,7 +200,7 @@ def apply(context):
 
         # 9. Recompile SecSettings.apk
         logger.info("  [*] Recompiling modified SecSettings.apk...")
-        cmd_b = [java_bin, "-jar", str(apktool_jar), "b", "-srp", "-p", str(framework_dir), str(sec_out)]
+        cmd_b = [java_bin, "-jar", str(apktool_jar), "b", "-p", str(framework_dir), str(sec_out)]
         res_b = subprocess.run(cmd_b, capture_output=True, text=True)
         if res_b.returncode != 0:
             logger.warn(f"apktool b failed: {res_b.stderr}")
