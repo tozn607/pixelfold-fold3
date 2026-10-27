@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen android:title="@string/neva_spoof_settings_title" settings:hierarchicalParentFragment="io.nevaos.neva.settings.NevaSettingsFragment" settings:topLevelPreferenceKey="neva_spoof_settings"
+  xmlns:android="http://schemas.android.com/apk/res/android" xmlns:settings="http://schemas.android.com/apk/res-auto">
+    <SecSwitchPreference android:title="@string/neva_keybox_title" android:key="neva_keybox" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.keybox.KeyboxPreferenceController" />
+    <SecPreference android:title="@string/neva_keybox_load_title" android:key="neva_keybox_load" />
+    <SecPreference android:title="@string/neva_keybox_clear_title" android:key="neva_keybox_clear" settings:controller="io.nevaos.neva.settings.keybox.KeyboxClearPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <SecSwitchPreference android:title="@string/neva_pif_title" android:key="neva_pif" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.pif.PIFPreferenceController" />
+    <SecPreference android:title="@string/neva_pif_update_title" android:key="neva_pif_update" settings:controller="io.nevaos.neva.settings.pif.PIFUpdatePreferenceController" />
+    <SecPreference android:title="@string/neva_pif_custom_title" android:key="neva_pif_custom" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <SecSwitchPreferenceScreen android:title="@string/neva_hma_title" android:key="neva_hma" android:fragment="io.nevaos.neva.settings.hma.HideMyApplistFragment" settings:controller="io.nevaos.neva.settings.hma.HideMyApplistPreferenceController" />
+    <SecSwitchPreferenceScreen android:title="@string/neva_hide_dev_title" android:key="neva_hide_dev" android:fragment="io.nevaos.neva.settings.spoof.HideDeveloperStatusFragment" settings:controller="io.nevaos.neva.settings.spoof.HideDeveloperStatusPreferenceController" />
+</PreferenceScreen>

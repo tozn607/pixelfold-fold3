@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sec_dashboard_neva_color">#95b9db</color>
+    <color name="neva_settings_ic_extra_color">#848b8c</color>
+    <color name="neva_settings_ic_ui_color">#907abf</color>
+    <color name="neva_settings_ic_spoof_color">#ed524e</color>
+</resources>

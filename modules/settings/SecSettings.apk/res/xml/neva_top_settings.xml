@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen android:title="@string/neva_settings_title" settings:hierarchicalParentFragment="com.android.settings.homepage.TopLevelSettings" settings:keywords="@string/keywords_neva_settings" settings:topLevelPreferenceKey="top_level_neva"
+  xmlns:android="http://schemas.android.com/apk/res/android" xmlns:settings="http://schemas.android.com/apk/res-auto">
+    <com.android.settingslib.widget.LayoutPreference android:layout="@layout/neva_settings_logo_layout" android:selectable="false" android:key="neva_logo" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
+    <Preference android:title="@string/neva_device_name_title" android:key="neva_device_name" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.DeviceNamePreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <io.nevaos.neva.settings.preference.IconPreference android:icon="@drawable/ic_neva_settings_ui" android:title="@string/neva_ui_settings_title" android:key="neva_ui_settings" android:fragment="io.nevaos.neva.settings.ui.UISettingsFragment" settings:controller="io.nevaos.neva.settings.ui.UISettingsPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <io.nevaos.neva.settings.preference.IconPreference android:icon="@drawable/ic_neva_settings_spoof" android:title="@string/neva_spoof_settings_title" android:key="neva_spoof_settings" android:fragment="io.nevaos.neva.settings.spoof.SpoofSettingsFragment" settings:controller="io.nevaos.neva.settings.spoof.SpoofSettingsPreferenceController" />
+    <io.nevaos.neva.settings.preference.IconPreference android:icon="@drawable/ic_neva_settings_extra" android:title="@string/neva_extra_settings_title" android:key="neva_extra_settings" android:fragment="io.nevaos.neva.settings.extra.ExtraSettingsFragment" settings:controller="io.nevaos.neva.settings.extra.ExtraSettingsPreferenceController" />
+</PreferenceScreen>

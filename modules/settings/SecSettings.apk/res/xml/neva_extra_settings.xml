@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen android:title="@string/neva_extra_settings_title" settings:hierarchicalParentFragment="io.nevaos.neva.settings.NevaSettingsFragment" settings:topLevelPreferenceKey="neva_extra_settings"
+  xmlns:android="http://schemas.android.com/apk/res/android" xmlns:settings="http://schemas.android.com/apk/res-auto">
+    <SecSwitchPreference android:title="@string/neva_allow_downgrade_title" android:key="neva_allow_downgrade" settings:controller="io.nevaos.neva.settings.pm.AppDowngradePreferenceController" />
+    <SecSwitchPreference android:title="@string/neva_allow_sdkbypass_title" android:key="neva_allow_sdkbypass" settings:controller="io.nevaos.neva.settings.pm.AppTargetSDKBypassPreferenceController" />
+    <SecSwitchPreference android:title="@string/neva_asks_title" android:key="neva_asks" settings:controller="io.nevaos.neva.settings.pm.ASKSPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <SecSwitchPreference android:title="@string/neva_secure_ss_title" android:key="neva_secure_ss" settings:controller="io.nevaos.neva.settings.wm.SecureScreenshotPreferenceController" />
+    <SecSwitchPreference android:title="@string/neva_ss_detection_title" android:key="neva_ss_detection" settings:controller="io.nevaos.neva.settings.wm.CaptureDetectionPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <SecSwitchPreference android:title="@string/neva_gphotos_title" android:key="neva_gphotos" settings:controller="io.nevaos.neva.settings.extra.GooglePhotosPreferenceController" />
+    <SecSwitchPreference android:title="@string/neva_games_spoof_title" android:key="neva_games_spoof" settings:controller="io.nevaos.neva.settings.extra.GamesPropsPreferenceController" />
+</PreferenceScreen>
