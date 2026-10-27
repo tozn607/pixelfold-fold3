@@ -80,10 +80,35 @@ def apply(context):
     # Check if already patched
     import zipfile
     with zipfile.ZipFile(sec_apk, "r") as z:
+        already_patched = False
         for n in z.namelist():
             if n.endswith(".dex"):
                 if b"Lio/nevaos/neva/" in z.read(n):
-                    logger.info("  [-] SecSettings.apk already contains NevaOS modifications. Skipping re-patch.")
+                    already_patched = True
+                    break
+
+        if already_patched:
+            raw_data = sec_apk.read_bytes()
+            if b"APK Sig Block 42" in raw_data:
+                logger.info("  [-] SecSettings.apk already contains NevaOS modifications and valid v2/v3 signature. Skipping re-patch.")
+                return True
+            else:
+                logger.info("  [*] SecSettings.apk contains NevaOS modifications but lacks v2/v3 signature. Re-signing with signapk -a 4...")
+                with tempfile.TemporaryDirectory() as td:
+                    tdp = Path(td).resolve()
+                    signed_apk = tdp / "SecSettings-signed.apk"
+                    cmd_sign = [
+                        java_bin, "-jar", str(signapk_jar),
+                        "-a", "4",
+                        str(cert_pem), str(cert_pk8),
+                        str(sec_apk), str(signed_apk)
+                    ]
+                    res_sign = subprocess.run(cmd_sign, capture_output=True, text=True)
+                    if res_sign.returncode != 0:
+                        logger.warn(f"signapk failed: {res_sign.stderr}")
+                        return False
+                    shutil.copy2(signed_apk, sec_apk)
+                    logger.success("SecSettings.apk re-signed successfully with v2/v3 signatures.")
                     return True
 
     settings_mod_dir = Path(__file__).resolve().parent / "SecSettings.apk"
@@ -196,11 +221,14 @@ def apply(context):
         for p in sec_apk.parent.glob("*.bprof"):
             p.unlink()
 
-        # 11. Sign with AOSP platform certificate
-        logger.info("  [*] Signing SecSettings.apk with platform keys...")
+        # 11. Sign and align with AOSP platform certificate
+        # Note: signapk with '-a 4' aligns uncompressed files to 4 bytes and creates the APK Signing Block (v2/v3).
+        # Running zipalign after signapk strips/breaks the APK signing block, so do NOT run zipalign afterwards.
+        logger.info("  [*] Signing and aligning SecSettings.apk with platform keys (v2/v3 scheme)...")
         signed_apk = tdp / "SecSettings-signed.apk"
         cmd_sign = [
             java_bin, "-jar", str(signapk_jar),
+            "-a", "4",
             str(cert_pem), str(cert_pk8),
             str(dist_apk), str(signed_apk)
         ]
@@ -209,17 +237,8 @@ def apply(context):
             logger.warn(f"signapk failed: {res_sign.stderr}")
             return False
 
-        # 12. Zipalign APK
-        logger.info("  [*] Aligning APK with zipalign...")
-        aligned_apk = tdp / "SecSettings-aligned.apk"
-        cmd_align = [str(zipalign_bin), "-f", "-p", "4", str(signed_apk), str(aligned_apk)]
-        res_align = subprocess.run(cmd_align, capture_output=True, text=True)
-        if res_align.returncode != 0:
-            logger.warn(f"zipalign failed: {res_align.stderr}")
-            return False
-
-        # 13. Replace original APK
-        shutil.copy2(aligned_apk, sec_apk)
+        # 12. Replace original APK
+        shutil.copy2(signed_apk, sec_apk)
         logger.success(f"SecSettings.apk successfully modified and installed to {sec_apk.relative_to(fs_dir)}")
 
     return True

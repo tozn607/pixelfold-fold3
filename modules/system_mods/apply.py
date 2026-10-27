@@ -682,6 +682,30 @@ def apply_services_mods(decoded_dir: Path, logger) -> bool:
         c = c.replace(target_atms_u, repl_atms_u, 1)
         p.write_text(c, encoding="utf-8")
 
+    # 7. DisplayContent.smali (Bypass bootanim deadlock when Keyguard is drawn)
+    dc_list = list(decoded_dir.glob("smali*/com/android/server/wm/DisplayContent.smali"))
+    if dc_list:
+        p = dc_list[0]
+        c = p.read_text(encoding="utf-8")
+        target_dc = "if-nez v3, :cond_4\n\n    if-nez v6, :cond_4\n\n    goto :goto_1"
+        repl_dc = """if-nez v3, :cond_4
+
+    if-nez v6, :cond_neva_check
+
+    goto :cond_4
+
+    :cond_neva_check
+    if-eqz v1, :cond_neva_wait
+
+    goto :cond_4
+
+    :cond_neva_wait
+    goto :goto_1"""
+        if target_dc in c:
+            c = c.replace(target_dc, repl_dc, 1)
+            p.write_text(c, encoding="utf-8")
+            logger.info("  [-] Injected Keyguard draw unblock patch into DisplayContent.smali")
+
     return True
 
 
