@@ -1,0 +1,6 @@
+id=system_mods
+name=NevaOS System Hooks & Mod Engine
+author=Neva Team
+description=Injects toggleable hooks into framework.jar and services.jar for TrickyStore Keybox spoofing, Play Integrity Fix, Unlimited Google Photos, App Downgrade, TargetSDK bypass, and Secure Window/Detection overrides.
+version=1.0
+order=40
