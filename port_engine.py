@@ -1461,6 +1461,7 @@ class PortEngine:
 
         cmd = [
             str(MKFS_EROFS_BIN),
+            "-b", "4096",
             "--workers=1",
             "-z", comp_algo,
         ]
