@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
 NevaOS Props Module
-Reads neva_info.json and compiles ROM metadata into build.prop and plat_property_contexts.
+Reads neva_info.json and compiles ROM metadata into build.prop, default.prop,
+and plat_property_contexts. Also applies NEVA system build.prop optimizations.
 """
 
 import json
 import time
 from pathlib import Path
+from engine.fs_utils import patch_file_content
 
 
 def apply(context):
-    fs_dir = context["fs_dir"]
-    base_dir = context["base_dir"]
+    fs_dir = Path(context["fs_dir"])
+    base_dir = Path(context["base_dir"])
+    config = context.get("config", {})
     logger = context["logger"]
 
     logger.info("Applying NevaOS ROM build properties & metadata...")
@@ -31,9 +34,7 @@ def apply(context):
     device_codename = info.get("device_codename", "q2q")
     timestamp = str(int(time.time()))
 
-    config = context.get("config", {})
     device_name = config.get("device_name") or config.get("target_device", {}).get("name") or info.get("device_name", "Galaxy Z Fold 3")
-
     fingerprint = f"neva/{device_codename}:{rom_version}/{timestamp}:{build_type.lower()}/release-keys"
 
     props = [
@@ -48,21 +49,37 @@ def apply(context):
         f"ro.neva.fingerprint={fingerprint}",
     ]
 
-    # Inject into build.prop files
+    tweaks = config.get("build_prop_tweaks", [])
+    tweaks_str = "\n" + "\n".join(tweaks) + "\n" if tweaks else ""
+
     prop_files = list(fs_dir.glob("**/build.prop")) + list(fs_dir.glob("**/default.prop"))
     for pf in prop_files:
         try:
+            patch_file_content(pf, r'^persist\.sys\.usb\.config=.*$', 'persist.sys.usb.config=adb')
+            patch_file_content(pf, r'^ro\.adb\.secure=.*$', 'ro.adb.secure=0')
+            patch_file_content(pf, r'^ro\.debuggable=.*$', 'ro.debuggable=1')
+
             with open(pf, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
+
+            if " | NevaOS" not in content:
+                patch_file_content(pf, r'^(ro\.build\.display\.id=[^|\r\n]*)(?: \| [^\r\n]*)?', r'\1 | NevaOS')
+
             lines_to_add = []
             for p in props:
                 k = p.split("=")[0]
                 if f"{k}=" not in content:
                     lines_to_add.append(p)
+
             if lines_to_add:
                 with open(pf, "a", encoding="utf-8") as f:
                     f.write("\n# NevaOS ROM Information\n" + "\n".join(lines_to_add) + "\n")
-                logger.info(f"  [-] Injected NevaOS props into {pf.relative_to(fs_dir)}")
+
+            if tweaks_str and "=== NEVA OPTIMIZATIONS & TWEAKS ===" not in content:
+                with open(pf, "a", encoding="utf-8") as f:
+                    f.write(tweaks_str)
+
+            logger.info(f"  [-] Patched properties in {pf.relative_to(fs_dir)}")
         except Exception as e:
             logger.warn(f"Failed to patch {pf}: {e}")
 
@@ -94,5 +111,5 @@ def apply(context):
         except Exception as e:
             logger.warn(f"Failed to patch plat_property_contexts: {e}")
 
-    logger.success("NevaOS ROM metadata compilation completed.")
+    logger.success("NevaOS ROM metadata and build.prop tweaks applied successfully.")
     return True

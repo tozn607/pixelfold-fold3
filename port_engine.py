@@ -1329,6 +1329,11 @@ class PortEngine:
         mm.run_all()
 
         self.checkpoint.mark_done("stage_patch_and_debloat")
+        # Invalidate downstream repack, super, and vendor_boot builds so filesystem changes are always rebuilt
+        self.checkpoint.state.setdefault("stage_repack_partitions", {})["completed"] = False
+        self.checkpoint.state.setdefault("stage_build_super", {})["completed"] = False
+        self.checkpoint.state.setdefault("stage_patch_vendor_boot", {})["completed"] = False
+        self.checkpoint.save()
 
     def find_partition_subfolder(self, part_name):
         base_part = self.fs_dir / part_name

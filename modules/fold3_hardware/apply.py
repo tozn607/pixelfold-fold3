@@ -236,6 +236,102 @@ def patch_services_sub_backlight(sys_root, logger):
         logger.success("  [-] Exposed SUB_BACKLIGHT for Fold 3 cover display in services.jar")
 
 
+def _dex_bypass_app_zygote(dex):
+    data = bytearray(dex)
+    headers = _dex_container_headers(data)
+    if not headers:
+        return bytes(dex), 0, False
+
+    sites = 0
+    already = 0
+    for header_off, _file_size in headers:
+        for _, code_off in _dex_find_code_items(
+            data, header_off,
+            "Lcom/android/server/am/ProcessList;", "startProcess"
+        ):
+            if code_off + 16 > len(data):
+                continue
+            registers, ins, outs, tries, debug_off, insns_size = struct.unpack_from(
+                "<HHHHII", data, code_off
+            )
+            base = code_off + 16
+            if base + insns_size * 2 > len(data):
+                continue
+            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+            for i, unit in enumerate(insns):
+                offset = struct.unpack("<h", struct.pack("<H", insns[i + 1]))[0] if i + 1 < insns_size else 0
+                target = i + offset
+                if unit == 0x1238 and 0 <= target < insns_size - 1:
+                    is_normal_path = (
+                        insns[target] == 0x1202 and insns[target + 1] == 0x0009
+                    )  # move/from16 v18, v9
+                    is_source = (
+                        i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001
+                    )  # move/from16 v18, v1
+                    if is_normal_path and is_source:
+                        insns[i] = 0x0029              # goto/16 :target
+                        sites += 1
+                elif unit == 0x0029 and 0 <= target < insns_size - 1:
+                    if (insns[target] == 0x1202 and insns[target + 1] == 0x0009
+                            and i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001):
+                        already += 1
+            if sites:
+                struct.pack_into(f"<{insns_size}H", data, base, *insns)
+
+    if not (sites or already):
+        return bytes(dex), 0, False
+
+    for header_off, file_size in headers:
+        end = header_off + file_size
+        data[header_off + 12:header_off + 32] = hashlib.sha1(
+            bytes(data[header_off + 32:end])
+        ).digest()
+        struct.pack_into(
+            "<I", data, header_off + 8,
+            zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF,
+        )
+    return bytes(data), sites, sites == 0
+
+
+def patch_services_app_zygote_bypass(sys_root, logger):
+    services_jar = sys_root / "system" / "framework" / "services.jar"
+    if not services_jar.exists():
+        services_jar = sys_root / "framework" / "services.jar"
+    if not services_jar.exists():
+        return
+
+    entries = {}
+    patched_dex = None
+    changed = False
+    with zipfile.ZipFile(services_jar, "r") as zin:
+        infos = zin.infolist()
+        for info in infos:
+            entries[info.filename] = zin.read(info.filename)
+
+    dex_names = sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n))
+    for name in dex_names:
+        new_dex, sites, already = _dex_bypass_app_zygote(entries[name])
+        if not (sites or already):
+            continue
+        if new_dex != entries[name]:
+            entries[name] = new_dex
+            changed = True
+        patched_dex = name
+        if sites:
+            logger.success(
+                f"  [-] Patched {name} in services.jar: ProcessList.startProcess() now "
+                f"bypasses AppZygote ({sites} site{'s' if sites != 1 else ''})"
+            )
+        break
+
+    if changed:
+        tmp_jar = services_jar.with_name("services.jar.tmp")
+        with zipfile.ZipFile(tmp_jar, "w") as zout:
+            for info in infos:
+                zout.writestr(info, entries[info.filename])
+        shutil.move(tmp_jar, services_jar)
+
+
 def patch_services_cover_display_metrics(sys_root, logger):
     services_jar = sys_root / "system" / "framework" / "services.jar"
     if not services_jar.exists():
@@ -314,6 +410,7 @@ def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     patch_services_sub_backlight(sys_root, logger)
     patch_file_content(vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416')
     patch_services_cover_display_metrics(sys_root, logger)
+    patch_services_app_zygote_bypass(sys_root, logger)
 
 
 def apply(context):

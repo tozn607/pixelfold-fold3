@@ -29,3 +29,7 @@ ramdisk.cpio
 *.img
 *.tar
 *.lz4
+*.log
+*.txt
+file_contexts
+
