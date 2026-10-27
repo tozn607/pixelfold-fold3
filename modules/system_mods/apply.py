@@ -590,6 +590,12 @@ def apply(context):
         logger.warn(f"framework.jar or services.jar missing in {fs_dir}")
         return False
 
+    fw_bytes = framework_jar.read_bytes()
+    svc_bytes = services_jar.read_bytes()
+    if b"Lio/nevaos/neva/" in fw_bytes and b"neva_allow_downgrade" in svc_bytes:
+        logger.info("  [-] framework.jar and services.jar already contain NevaOS system hooks. Skipping re-patch.")
+        return True
+
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td).resolve()
 
