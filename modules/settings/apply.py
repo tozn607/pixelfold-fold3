@@ -194,9 +194,7 @@ def apply(context):
         if soft_xml.exists():
             content = soft_xml.read_text(encoding="utf-8")
             if "neva_rom_version" not in content:
-                soft_entries = """    <com.android.settingslib.widget.LayoutPreference android:layout="@layout/neva_settings_logo_layout" android:selectable="false" android:key="neva_logo" />
-    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
-    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
+                soft_entries = """    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
     <Preference android:title="@string/neva_maintainer_title" android:key="neva_maintainer" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.MaintainerPreferenceController" />
     <Preference android:title="@string/neva_build_type_title" android:key="neva_build_type" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.BuildTypePreferenceController" />
     <com.samsung.android.settings.widget.SecInsetCategoryPreference />
