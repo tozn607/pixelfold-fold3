@@ -1,0 +1,13 @@
+{
+  "rom_name": "NevaOS",
+  "rom_version": "1.0",
+  "rom_codename": "Calypso",
+  "build_type": "Official",
+  "maintainer": "tozn",
+  "device_name": "Galaxy Z Fold 3",
+  "device_codename": "q2q",
+  "donor_device": "Galaxy Z Fold 5",
+  "donor_codename": "q5q",
+  "android_version": "17",
+  "oneui_version": "9.0"
+}

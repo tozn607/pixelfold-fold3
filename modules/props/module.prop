@@ -1,0 +1,6 @@
+id=props
+name=NevaOS Properties & Build Metadata
+author=Neva Team
+description=Compiles neva_info.json ROM information into system properties and SELinux contexts
+version=1.0
+order=10
