@@ -73,11 +73,13 @@
 .end method
 
 .method public getSummary()Ljava/lang/CharSequence;
-    .locals 0
+    .locals 2
 
-    iget-object p0, p0, Lcom/android/settingslib/core/AbstractPreferenceController;->mContext:Landroid/content/Context;
+    const-string p0, "ro.neva.device_name"
 
-    invoke-static {p0}, Lcom/samsung/android/settings/deviceinfo/SecDeviceInfoUtils;->getDefaultDeviceName(Landroid/content/Context;)Ljava/lang/String;
+    const-string v0, "Unknown"
+
+    invoke-static {p0, v0}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 
     move-result-object p0
 

@@ -83,6 +83,20 @@
 
     move-result-object p0
 
+    const-string v0, "ro.neva.build_date"
+
+    const-string v1, ""
+
+    invoke-static {v0, v1}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-static {v0}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_has_date
+
     const-string v0, "ro.neva.codename"
 
     const-string v1, ""
@@ -91,6 +105,7 @@
 
     move-result-object v0
 
+    :cond_has_date
     invoke-static {v0}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
 
     move-result v1

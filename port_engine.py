@@ -175,10 +175,51 @@ class PortEngine:
                 shutil.rmtree(WORK_DIR, ignore_errors=True)
             if OUTPUT_DIR.exists():
                 shutil.rmtree(OUTPUT_DIR, ignore_errors=True)
+            self.update_build_date()
+        else:
+            self.ensure_build_date()
 
         # Ensure required directories exist
         WORK_DIR.mkdir(parents=True, exist_ok=True)
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    def update_build_date(self):
+        """
+        Generates/updates build date in neva_info.json in format of YYYYMMDD
+        every new clean run of the tool.
+        """
+        import datetime
+        today_str = datetime.datetime.now().strftime("%Y%m%d")
+        neva_info_path = BASE_DIR / "neva_info.json"
+        info = {}
+        if neva_info_path.exists():
+            try:
+                with open(neva_info_path, "r", encoding="utf-8") as f:
+                    info = json.load(f)
+            except Exception:
+                info = {}
+        info["build_date"] = today_str
+        info.pop("rom_codename", None)
+        try:
+            with open(neva_info_path, "w", encoding="utf-8") as f:
+                json.dump(info, f, indent=2)
+                f.write("\n")
+            Logger.info(f"Generated build date: {today_str} in neva_info.json")
+        except Exception as e:
+            Logger.warn(f"Failed to update build_date in neva_info.json: {e}")
+
+    def ensure_build_date(self):
+        neva_info_path = BASE_DIR / "neva_info.json"
+        if neva_info_path.exists():
+            try:
+                with open(neva_info_path, "r", encoding="utf-8") as f:
+                    info = json.load(f)
+                if "build_date" not in info or "rom_codename" in info:
+                    self.update_build_date()
+            except Exception:
+                self.update_build_date()
+        else:
+            self.update_build_date()
 
     def load_config(self):
         if not CONFIG_FILE.exists():
@@ -860,19 +901,21 @@ class PortEngine:
         #   const/16 v0, 0xb / if-eq v1, v0, :true
         #   packed-switch v1, {0..7 -> :true}
         original = [0x0013, 0x000B, 0x0132, 0x0007, 0x012B, 0x0008, 0x0000]
-        # Replacement: 11 -> true, <= 7 -> true, 9 -> true, everything else
-        # (8, 10, 12+) -> false.  Same instruction count budget as the
-        # original packed switch, padded with nops.
+        old_broken = [
+            0x0013, 0x000B, 0x0133, 0x000A, 0x0013, 0x0007,
+            0x0137, 0x0006, 0x0013, 0x0009, 0x0133, 0x0004,
+            0x1112, 0x010F, 0x0112, 0x010F,
+        ]
         replacement = [
             0x0013, 0x000B,  # const/16 v0, 0xb
-            0x0133, 0x000A,  # if-eq v1, v0, :true
+            0x0132, 0x000C,  # if-eq v1, v0, :true (+12)
             0x0013, 0x0007,  # const/16 v0, 0x7
-            0x0137, 0x0006,  # if-le v1, v0, :true
+            0x0137, 0x0008,  # if-le v1, v0, :true (+8)
             0x0013, 0x0009,  # const/16 v0, 0x9
-            0x0133, 0x0004,  # if-eq v1, v0, :false
-            0x1112,          # const/4 v1, 1   (:true)
-            0x010F,          # return v1
+            0x0132, 0x0004,  # if-eq v1, v0, :true (+4)
             0x0112,          # const/4 v1, 0   (:false)
+            0x010F,          # return v1
+            0x1112,          # const/4 v1, 1   (:true)
             0x010F,          # return v1
         ]
 
@@ -892,7 +935,7 @@ class PortEngine:
                     continue
                 base = code_off + 16
                 insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
-                if insns[4:11] == original:
+                if insns[4:11] == original or insns[4:4 + len(old_broken)] == old_broken:
                     insns[4:4 + len(replacement)] = replacement
                     for i in range(4 + len(replacement), insns_size):
                         insns[i] = 0x0000
@@ -1442,6 +1485,9 @@ class PortEngine:
 
         if part_name == "system":
             fc_lines = [re.sub(r'bpfloader_platform_exec', 'bpfloader_exec', line) for line in fc_lines]
+        elif part_name == "vendor":
+            if not any("init.q5q.rc" in l for l in fc_lines):
+                fc_lines.append("/vendor/etc/init/hw/init\\.q5q\\.rc u:object_r:vendor_configs_file:s0\n")
 
         with open(clean_fc_path, "w", encoding="utf-8") as f:
             f.writelines(fc_lines)

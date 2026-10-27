@@ -26,12 +26,16 @@ from engine.fs_utils import patch_file_content, copy_tree_merge
 def _dex_uleb128(data, off):
     res, shift = 0, 0
     while True:
+        if off >= len(data):
+            return 0, off
         b = data[off]
         off += 1
         res |= (b & 0x7F) << shift
         if not (b & 0x80):
             break
         shift += 7
+        if shift > 35:
+            return 0, off
     return res, off
 
 
@@ -91,20 +95,26 @@ def _dex_find_code_items(data, header_off, target_class, target_method):
     class_defs_size, class_defs_off = struct.unpack_from("<II", data, header_off + 96)
     results = []
     for i in range(class_defs_size):
-        c_idx, _, _, _, _, _, _, class_data_off = struct.unpack_from("<IIIIIIII", data, header_off + class_defs_off + i * 32)
+        c_idx, _, _, _, _, _, class_data_off, _ = struct.unpack_from("<IIIIIIII", data, header_off + class_defs_off + i * 32)
         if c_idx != target_type_idx or class_data_off == 0:
             continue
         p = header_off + class_data_off
+        if p >= len(data):
+            continue
         static_fields_size, p = _dex_uleb128(data, p)
         instance_fields_size, p = _dex_uleb128(data, p)
         direct_methods_size, p = _dex_uleb128(data, p)
         virtual_methods_size, p = _dex_uleb128(data, p)
         for _ in range(static_fields_size + instance_fields_size):
+            if p >= len(data):
+                break
             _, p = _dex_uleb128(data, p)
             _, p = _dex_uleb128(data, p)
         for m_count in (direct_methods_size, virtual_methods_size):
             cur_method_idx = 0
             for _ in range(m_count):
+                if p >= len(data):
+                    break
                 diff, p = _dex_uleb128(data, p)
                 cur_method_idx += diff
                 _, p = _dex_uleb128(data, p)
@@ -122,8 +132,12 @@ def _dex_patch_cover_display_metrics(dex):
     sites, already = 0, 0
     for header_off, _ in headers:
         for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/wm/DisplayContent;", "updateBaseDisplayMetrics"):
+            if code_off + 16 > len(data):
+                continue
             _, _, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
             base = code_off + 16
+            if base + insns_size * 2 > len(data):
+                continue
             insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
             for i in range(1, insns_size - 1):
                 if insns[i] == 0x0113 and (insns[i - 1] & 0xFF) == 0x87:
@@ -149,20 +163,36 @@ def _dex_allow_sub_backlight(dex):
     if not headers:
         return bytes(dex), 0, False
     original = [0x0013, 0x000B, 0x0132, 0x0007, 0x012B, 0x0008, 0x0000]
-    replacement = [
+    old_broken = [
         0x0013, 0x000B, 0x0133, 0x000A, 0x0013, 0x0007,
         0x0137, 0x0006, 0x0013, 0x0009, 0x0133, 0x0004,
         0x1112, 0x010F, 0x0112, 0x010F,
     ]
+    replacement = [
+        0x0013, 0x000B,  # const/16 v0, 0xb
+        0x0132, 0x000C,  # if-eq v1, v0, :true (+12)
+        0x0013, 0x0007,  # const/16 v0, 0x7
+        0x0137, 0x0008,  # if-le v1, v0, :true (+8)
+        0x0013, 0x0009,  # const/16 v0, 0x9
+        0x0132, 0x0004,  # if-eq v1, v0, :true (+4)
+        0x0112,          # const/4 v1, 0   (:false)
+        0x010F,          # return v1
+        0x1112,          # const/4 v1, 1   (:true)
+        0x010F,          # return v1
+    ]
     sites, already = 0, 0
     for header_off, _ in headers:
         for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/lights/LightsService$LightImpl;", "-$$Nest$misSystemLight"):
+            if code_off + 16 > len(data):
+                continue
             registers, ins, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
             if registers < 2 or ins != 1 or insns_size < 36:
                 continue
             base = code_off + 16
+            if base + insns_size * 2 > len(data):
+                continue
             insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
-            if insns[4:11] == original:
+            if insns[4:11] == original or insns[4:4 + len(old_broken)] == old_broken:
                 insns[4:4 + len(replacement)] = replacement
                 for i in range(4 + len(replacement), insns_size):
                     insns[i] = 0x0000
@@ -238,9 +268,32 @@ def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     patch_file_content(vendor_prop, r'^ro\.product\.vendor\.device=.*$', 'ro.product.vendor.device=q5q')
     src_rc = vendor_root / "etc/init/hw/init.q2q.rc"
     dst_rc = vendor_root / "etc/init/hw/init.q5q.rc"
-    if src_rc.exists() and not dst_rc.exists():
-        shutil.copy2(src_rc, dst_rc)
-        logger.success("  [-] Cloned vendor init.q2q.rc to init.q5q.rc")
+    if src_rc.exists():
+        if not dst_rc.exists():
+            shutil.copy2(src_rc, dst_rc)
+            logger.success("  [-] Cloned vendor init.q2q.rc to init.q5q.rc")
+        for fc_cand in [
+            vendor_root.parent / "config/vendor_file_contexts",
+            vendor_root / "config/vendor_file_contexts",
+            vendor_root / "etc/selinux/vendor_file_contexts",
+        ]:
+            if fc_cand.exists():
+                with open(fc_cand, "r", encoding="utf-8", errors="ignore") as f:
+                    fc_data = f.read()
+                if "init.q5q.rc" not in fc_data:
+                    with open(fc_cand, "a", encoding="utf-8") as f:
+                        f.write("\n/vendor/etc/init/hw/init\\.q5q\\.rc u:object_r:vendor_configs_file:s0\n")
+                    logger.success("  [-] Added SELinux vendor_configs_file context for init.q5q.rc")
+        for fs_cand in [
+            vendor_root.parent / "config/vendor_fs_config",
+            vendor_root / "config/vendor_fs_config",
+        ]:
+            if fs_cand.exists():
+                with open(fs_cand, "r", encoding="utf-8", errors="ignore") as f:
+                    fs_data = f.read()
+                if "init.q5q.rc" not in fs_data:
+                    with open(fs_cand, "a", encoding="utf-8") as f:
+                        f.write("\nvendor/etc/init/hw/init.q5q.rc 0 0 0644\n")
 
     icon_rc = sys_root / "system/etc/init/neva_fold5.rc"
     icon_rc.parent.mkdir(parents=True, exist_ok=True)
@@ -394,14 +447,18 @@ def apply(context):
     apply_fold5_identity_fixes(sys_root, vendor_root, logger)
 
     # 6. SELinux CIL & contexts fixes
-    cil_30 = sys_root / "system_ext/etc/selinux/mapping/30.0.cil"
-    if cil_30.exists():
-        with open(cil_30, "r", encoding="utf-8") as f:
-            cil_text = f.read()
-        if "(typeattribute vendor_smcinvoke_device_30_0)" not in cil_text:
-            cil_text = "(typeattribute vendor_smcinvoke_device_30_0)\n" + cil_text
-            with open(cil_30, "w", encoding="utf-8") as f:
-                f.write(cil_text)
+    for cil_30_cand in [
+        sys_root / "system_ext/etc/selinux/mapping/30.0.cil",
+        sys_root / "system/etc/selinux/mapping/30.0.cil",
+        prod_root / "etc/selinux/mapping/30.0.cil",
+    ]:
+        if cil_30_cand.exists():
+            with open(cil_30_cand, "r", encoding="utf-8") as f:
+                cil_text = f.read()
+            if "(typeattribute vendor_smcinvoke_device_30_0)" not in cil_text:
+                cil_text = "(typeattribute vendor_smcinvoke_device_30_0)\n" + cil_text
+                with open(cil_30_cand, "w", encoding="utf-8") as f:
+                    f.write(cil_text)
 
     for precomp in odm_root.glob("etc/selinux/precompiled_sepolicy*"):
         precomp.unlink(missing_ok=True)
@@ -415,8 +472,15 @@ def apply(context):
         )
 
     # 7. Patch vendor hardware init scripts for cgroup freezer permissions
-    for q2q_rc in [vendor_root / "etc/init/hw/init.q2q.rc", vendor_root / "etc/init/init.q2q.rc"]:
+    for q2q_rc in [
+        vendor_root / "etc/init/hw/init.q2q.rc",
+        vendor_root / "etc/init/init.q2q.rc",
+        vendor_root / "etc/init/hw/init.q5q.rc",
+        vendor_root / "etc/init/init.q5q.rc",
+    ]:
         if q2q_rc.exists():
             patch_file_content(q2q_rc, r'/sys/fs/cgroup/freezer/cgroup\.procs', '/dev/null')
+            patch_file_content(q2q_rc, r'/dev/freezer/frozen/cgroup\.procs', '/dev/null')
+            patch_file_content(q2q_rc, r'/dev/freezer/thaw/cgroup\.procs', '/dev/null')
 
     return True

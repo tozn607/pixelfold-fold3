@@ -77,7 +77,9 @@ def apply(context):
         logger.warn(f"SecSettings.apk not found in {fs_dir}")
         return False
 
-    # Check if already patched
+    settings_mod_dir = Path(__file__).resolve().parent / "SecSettings.apk"
+
+    # Check if already patched and whether mod files have been updated
     import zipfile
     with zipfile.ZipFile(sec_apk, "r") as z:
         already_patched = False
@@ -87,7 +89,15 @@ def apply(context):
                     already_patched = True
                     break
 
-        if already_patched:
+        needs_update = False
+        if sec_apk.exists():
+            apk_mtime = sec_apk.stat().st_mtime
+            for f in settings_mod_dir.rglob("*"):
+                if f.is_file() and f.stat().st_mtime > apk_mtime:
+                    needs_update = True
+                    break
+
+        if already_patched and not needs_update:
             raw_data = sec_apk.read_bytes()
             if b"APK Sig Block 42" in raw_data:
                 logger.info("  [-] SecSettings.apk already contains NevaOS modifications and valid v2/v3 signature. Skipping re-patch.")
@@ -110,8 +120,6 @@ def apply(context):
                     shutil.copy2(signed_apk, sec_apk)
                     logger.success("SecSettings.apk re-signed successfully with v2/v3 signatures.")
                     return True
-
-    settings_mod_dir = Path(__file__).resolve().parent / "SecSettings.apk"
 
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td).resolve()
@@ -138,6 +146,16 @@ def apply(context):
             if smali_dir.is_dir():
                 dst_smali = sec_out / smali_dir.name
                 shutil.copytree(smali_dir, dst_smali, dirs_exist_ok=True)
+
+        # Dynamically inject device_name from config.json into DeviceNamePreferenceController
+        cfg = context.get("config", {})
+        device_name = cfg.get("device_name") or cfg.get("target_device", {}).get("name", "Galaxy Z Fold 3")
+        dev_ctrl_smali = sec_out / "smali_classes4" / "io" / "nevaos" / "neva" / "settings" / "DeviceNamePreferenceController.smali"
+        if dev_ctrl_smali.exists():
+            content = dev_ctrl_smali.read_text(encoding="utf-8")
+            content = re.sub(r'const-string v0, ".*?"', f'const-string v0, "{device_name}"', content)
+            dev_ctrl_smali.write_text(content, encoding="utf-8")
+            logger.info(f"  [-] Configured DeviceNamePreferenceController default device_name: {device_name}")
 
         # 4. Copy drawables, layout, and xml
         logger.info("  [*] Merging layouts, drawables, and XML preferences...")
@@ -176,7 +194,9 @@ def apply(context):
         if soft_xml.exists():
             content = soft_xml.read_text(encoding="utf-8")
             if "neva_rom_version" not in content:
-                soft_entries = """    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
+                soft_entries = """    <com.android.settingslib.widget.LayoutPreference android:layout="@layout/neva_settings_logo_layout" android:selectable="false" android:key="neva_logo" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
     <Preference android:title="@string/neva_maintainer_title" android:key="neva_maintainer" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.MaintainerPreferenceController" />
     <Preference android:title="@string/neva_build_type_title" android:key="neva_build_type" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.BuildTypePreferenceController" />
     <com.samsung.android.settings.widget.SecInsetCategoryPreference />

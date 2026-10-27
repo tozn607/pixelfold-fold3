@@ -253,11 +253,23 @@
 
     move-result-object p1
 
-    check-cast p1, Lcom/android/settings/SettingsActivity;
+    const-string p2, "id"
 
-    iget-object p1, p1, Lcom/android/settings/SettingsActivity;->mMainSwitch:Lcom/android/settings/widget/SettingsMainSwitchBar;
+    const-string v0, "switch_bar"
+
+    invoke-static {p2, v0}, Lio/nevaos/neva/utils/Utils;->getResourceId(Ljava/lang/String;Ljava/lang/String;)I
+
+    move-result p2
+
+    invoke-virtual {p1, p2}, Landroid/app/Activity;->findViewById(I)Landroid/view/View;
+
+    move-result-object p1
+
+    check-cast p1, Lcom/android/settings/widget/SettingsMainSwitchBar;
 
     iput-object p1, p0, Lio/nevaos/neva/settings/spoof/HideDeveloperStatusFragment;->mSwitchBar:Lcom/android/settings/widget/SettingsMainSwitchBar;
+
+    if-eqz p1, :cond_no_switch
 
     iget-object p2, p0, Lio/nevaos/neva/settings/spoof/HideDeveloperStatusFragment;->mContext:Landroid/content/Context;
 
@@ -272,6 +284,8 @@
     invoke-static {p2, v0, v1}, Landroid/provider/Settings$System;->getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I
 
     move-result p2
+
+    iget-object p1, p0, Lio/nevaos/neva/settings/spoof/HideDeveloperStatusFragment;->mSwitchBar:Lcom/android/settings/widget/SettingsMainSwitchBar;
 
     if-nez p2, :cond_2
 
@@ -290,6 +304,8 @@
     iget-object p0, p0, Lio/nevaos/neva/settings/spoof/HideDeveloperStatusFragment;->mSwitchBar:Lcom/android/settings/widget/SettingsMainSwitchBar;
 
     invoke-virtual {p0}, Landroidx/appcompat/widget/SeslSwitchBar;->show()V
+
+    :cond_no_switch
 
     return-object p3
 .end method

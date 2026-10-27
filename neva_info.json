@@ -1,7 +1,7 @@
 {
   "rom_name": "NevaOS",
   "rom_version": "1.0",
-  "rom_codename": "Calypso",
+  "build_date": "20261027",
   "build_type": "Beta",
   "maintainer": "Anh Vinh (@ping2109official)",
   "device_name": "SM-F926B",

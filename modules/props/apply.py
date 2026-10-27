@@ -25,18 +25,23 @@ def apply(context):
             info = json.load(f)
 
     rom_version = info.get("rom_version", "1.0")
-    rom_codename = info.get("rom_codename", "Calypso")
+    build_date = info.get("build_date") or time.strftime("%Y%m%d")
     build_type = info.get("build_type", "Official")
     maintainer = info.get("maintainer", "tozn")
     device_codename = info.get("device_codename", "q2q")
     timestamp = str(int(time.time()))
 
+    config = context.get("config", {})
+    device_name = config.get("device_name") or config.get("target_device", {}).get("name") or info.get("device_name", "Galaxy Z Fold 3")
+
     fingerprint = f"neva/{device_codename}:{rom_version}/{timestamp}:{build_type.lower()}/release-keys"
 
     props = [
         f"ro.neva.version={rom_version}",
-        f"ro.neva.codename={rom_codename}",
+        f"ro.neva.build_date={build_date}",
+        f"ro.neva.codename={build_date}",
         f"ro.neva.device={device_codename}",
+        f"ro.neva.device_name={device_name}",
         f"ro.neva.maintainer={maintainer}",
         f"ro.neva.build_type={build_type}",
         f"ro.neva.timestamp={timestamp}",
@@ -72,8 +77,10 @@ def apply(context):
                 ctx_content = f.read()
             ctx_entries = [
                 "ro.neva.version u:object_r:build_prop:s0 exact string",
+                "ro.neva.build_date u:object_r:build_prop:s0 exact string",
                 "ro.neva.codename u:object_r:build_prop:s0 exact string",
                 "ro.neva.device u:object_r:build_prop:s0 exact string",
+                "ro.neva.device_name u:object_r:build_prop:s0 exact string",
                 "ro.neva.maintainer u:object_r:build_prop:s0 exact string",
                 "ro.neva.build_type u:object_r:build_prop:s0 exact string",
                 "ro.neva.timestamp u:object_r:build_prop:s0 exact string",
