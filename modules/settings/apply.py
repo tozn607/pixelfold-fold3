@@ -198,9 +198,17 @@ def apply(context):
                 content = content.replace("</application>", f"{activities}\n</application>", 1)
                 manifest_file.write_text(content, encoding="utf-8")
 
+        # Remove cached/original AndroidManifest so apktool compiles our injected manifest
+        orig_manifest = sec_out / "original" / "AndroidManifest.xml"
+        if orig_manifest.exists():
+            orig_manifest.unlink()
+        build_manifest = sec_out / "build" / "apk" / "AndroidManifest.xml"
+        if build_manifest.exists():
+            build_manifest.unlink()
+
         # 9. Recompile SecSettings.apk
         logger.info("  [*] Recompiling modified SecSettings.apk...")
-        cmd_b = [java_bin, "-jar", str(apktool_jar), "b", "-p", str(framework_dir), str(sec_out)]
+        cmd_b = [java_bin, "-jar", str(apktool_jar), "b", "-f", "-p", str(framework_dir), str(sec_out)]
         res_b = subprocess.run(cmd_b, capture_output=True, text=True)
         if res_b.returncode != 0:
             logger.warn(f"apktool b failed: {res_b.stderr}")
