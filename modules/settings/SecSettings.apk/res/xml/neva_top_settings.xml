@@ -3,10 +3,13 @@
   xmlns:android="http://schemas.android.com/apk/res/android" xmlns:settings="http://schemas.android.com/apk/res-auto">
     <com.android.settingslib.widget.LayoutPreference android:layout="@layout/neva_settings_logo_layout" android:selectable="false" android:key="neva_logo" />
     <com.samsung.android.settings.widget.SecInsetCategoryPreference />
-    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
-    <Preference android:title="@string/neva_device_name_title" android:key="neva_device_name" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.DeviceNamePreferenceController" />
-    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
     <Preference android:title="@string/neva_ui_settings_title" android:key="neva_ui_settings" android:fragment="io.nevaos.neva.settings.ui.UISettingsFragment" settings:controller="io.nevaos.neva.settings.ui.UISettingsPreferenceController" />
     <Preference android:title="@string/neva_spoof_settings_title" android:key="neva_spoof_settings" android:fragment="io.nevaos.neva.settings.spoof.SpoofSettingsFragment" settings:controller="io.nevaos.neva.settings.spoof.SpoofSettingsPreferenceController" />
     <Preference android:title="@string/neva_extra_settings_title" android:key="neva_extra_settings" android:fragment="io.nevaos.neva.settings.extra.ExtraSettingsFragment" settings:controller="io.nevaos.neva.settings.extra.ExtraSettingsPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <Preference android:title="@string/neva_device_name_title" android:key="neva_device_name" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.DeviceNamePreferenceController" />
+    <Preference android:title="@string/neva_rom_version_title" android:key="neva_rom_version" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.ROMVersionPreferenceController" />
+    <Preference android:title="@string/neva_build_type_title" android:key="neva_build_type" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.BuildTypePreferenceController" />
+    <Preference android:title="@string/neva_maintainer_title" android:key="neva_maintainer" android:summary="@string/summary_placeholder" settings:controller="io.nevaos.neva.settings.MaintainerPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
 </PreferenceScreen>

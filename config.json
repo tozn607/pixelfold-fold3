@@ -1,7 +1,7 @@
 {
-  "device_name": "Galaxy Z Fold 3",
+  "device_name": "Galaxy Z Fold3",
   "target_device": {
-    "name": "Galaxy Z Fold 3",
+    "name": "Galaxy Z Fold3",
     "model": "SM-F926B",
     "codename": "q2q",
     "chipset": "SM8350",
@@ -16,7 +16,7 @@
     "block_size": 4096
   },
   "donor_device": {
-    "name": "Galaxy Z Fold 5",
+    "name": "Galaxy Z Fold5",
     "model": "SM-F946B",
     "codename": "q5q",
     "chipset": "SM8550",
