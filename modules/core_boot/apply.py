@@ -228,10 +228,15 @@ def apply(context):
             "    setprop bpf.progs_loaded 1\n"
             "    start netd\n\n"
             "on property:bpf.progs_loaded=1\n"
+            "    mkdir /dev/var 0777 root root\n"
+            "    mkdir /dev/var/run 0777 root root\n"
+            "    chmod 0777 /sys/fs/bpf/tethering\n"
+            "    chown root network_stack /sys/fs/bpf/tethering\n"
+            "    exec - root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*\"\n"
             "    start netd\n",
             encoding="utf-8"
         )
-        logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid header, trigger, and bpf.progs_loaded prop")
+        logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid header, trigger, tethering DAC fix, and bpf.progs_loaded prop")
 
     # Patch libmeminfo.so static constructor anti-tamper abort and GPU BPF usage aborts
     for meminfo_path in [sys_root / "system/lib64/libmeminfo.so", sys_root / "system/lib/libmeminfo.so"]:
@@ -406,6 +411,29 @@ def apply(context):
                         f.write(lnd_data)
             logger.success(f"  [-] Injected standalone {lib_f.name} into /system/lib64 for netd linkage")
 
+    # Patch dnsmasq binary: replace default pidfile /var/run/dnsmasq.pid with /dev/dnsmasq.pid
+    dnsmasq_bin = sys_root / "system/bin/dnsmasq"
+    if dnsmasq_bin.exists():
+        with open(dnsmasq_bin, "rb") as f:
+            d_bytes = bytearray(f.read())
+        orig_runfile = b"/var/run/dnsmasq.pid\0"
+        new_runfile = b"/dev/dnsmasq.pid\0\0\0\0\0"
+        if orig_runfile in d_bytes:
+            d_bytes = d_bytes.replace(orig_runfile, new_runfile)
+            with open(dnsmasq_bin, "wb") as f:
+                f.write(d_bytes)
+            logger.success("  [-] Patched dnsmasq: /var/run/dnsmasq.pid -> /dev/dnsmasq.pid")
+
+    # Ensure /var symlinks point to /dev/var for legacy daemons
+    for var_link in [sys_root / "var", sys_root / "system/var"]:
+        try:
+            if var_link.is_symlink() or var_link.exists():
+                var_link.unlink()
+            var_link.symlink_to("/dev/var")
+            logger.success(f"  [-] Created symlink {var_link} -> /dev/var")
+        except Exception as e:
+            logger.warn(f"  [!] Failed to create symlink {var_link}: {e}")
+
     # =========================================================================
     # 3. Patch all .rc files for unencrypted /data compatibility
     # =========================================================================
@@ -443,9 +471,17 @@ def apply(context):
                 "on early-init\n    chmod 0666 /dev/ion\n    chown system system /dev/ion\n    chmod 0666 /dev/qseecom\n    chown system drmrpc /dev/qseecom\n"
             )
 
-        init_text = init_text.replace(
-            "    trigger load-bpf-programs\n",
-            "    trigger load-bpf-programs\n    setprop bpf.progs_loaded 1\n    setprop bpf.progs_loaded.netd 1\n    start netd\n"
+        if "mkdir /dev/var" not in init_text:
+            init_text = init_text.replace(
+                "on early-init\n",
+                "on early-init\n    mkdir /dev/var 0777 root root\n    mkdir /dev/var/run 0777 root root\n",
+                1
+            )
+
+        init_text = re.sub(
+            r"(?:    trigger load-bpf-programs\n)(?:    setprop bpf\.progs_loaded[^\n]*\n|    start netd\n)*",
+            "    trigger load-bpf-programs\n    setprop bpf.progs_loaded 1\n    setprop bpf.progs_loaded.netd 1\n    start netd\n",
+            init_text
         )
         init_text = init_text.replace("setprop persist.sys.usb.config mtp,adb", "setprop persist.sys.usb.config adb")
         init_text = init_text.replace("setprop sys.usb.config mtp,adb", "setprop sys.usb.config adb")
@@ -629,6 +665,8 @@ def apply(context):
             fc_data = re.sub(r"^/vendor/bin/hw/vendor\.qti\.hardware\.wvkprov_server_hal.*$", "", fc_data, flags=re.MULTILINE)
             if "/dev/ion" not in fc_data and "plat_file_contexts" in plat_fc.name:
                 fc_data += "\n/dev/ion u:object_r:ion_device:s0\n/dev/qseecom u:object_r:ion_device:s0\n"
+            if "/var" not in fc_data and "plat_file_contexts" in plat_fc.name:
+                fc_data += "\n/var u:object_r:rootfs:s0\n/(system|system/system)/var u:object_r:system_file:s0\n"
             with open(plat_fc, "w", encoding="utf-8") as f:
                 f.write(fc_data)
 
@@ -847,6 +885,18 @@ def apply(context):
                 "    umount /system/fonts/NotoColorEmoji.ttf\n"
             )
             init_text += emoji_rc
+
+        # Tethering BPF & dnsmasq PID permissions fix
+        if "chown -R root:network_stack /sys/fs/bpf/tethering" not in init_text:
+            tether_bpf_fix = (
+                "\non property:bpf.progs_loaded=1\n"
+                "    mkdir /dev/var 0777 root root\n"
+                "    mkdir /dev/var/run 0777 root root\n"
+                "    chmod 0777 /sys/fs/bpf/tethering\n"
+                "    chown root network_stack /sys/fs/bpf/tethering\n"
+                "    exec - root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*\"\n"
+            )
+            init_text += tether_bpf_fix
 
         with open(main_init_rc, "w", encoding="utf-8") as f:
             f.write(init_text)
