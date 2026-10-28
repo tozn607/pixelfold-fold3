@@ -57,13 +57,12 @@ def apply(context):
         try:
             patch_file_content(pf, r'^persist\.sys\.usb\.config=.*$', 'persist.sys.usb.config=adb')
             patch_file_content(pf, r'^ro\.adb\.secure=.*$', 'ro.adb.secure=0')
+            patch_file_content(pf, r'^ro\.secure=.*$', 'ro.secure=0')
             patch_file_content(pf, r'^ro\.debuggable=.*$', 'ro.debuggable=1')
+            patch_file_content(pf, r'^(ro\.build\.display\.id=[^\r\n]*?)\s*\|\s*NevaOS(.*)$', r'\1\2')
 
             with open(pf, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
-
-            if " | NevaOS" not in content:
-                patch_file_content(pf, r'^(ro\.build\.display\.id=[^|\r\n]*)(?: \| [^\r\n]*)?', r'\1 | NevaOS')
 
             lines_to_add = []
             for p in props:
