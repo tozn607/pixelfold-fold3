@@ -14,10 +14,60 @@ import re
 from pathlib import Path
 
 
+def patch_selinux_platform_policy(fs_dir: Path, cert_hex: str, logger):
+    """
+    Registers the custom AOSP platform certificate in plat_mac_permissions.xml
+    and ensures com.android.settings is explicitly mapped to system_app in plat_seapp_contexts.
+    This guarantees that SecSettings.apk runs in u:r:system_app:s0 with access to proprietary
+    services like sem_wifi (preventing WifiSettings crash in Setup Wizard).
+    """
+    logger.info("Aligning SELinux MMAC & seapp_contexts for custom platform signature...")
+
+    signer_xml = f'    <signer signature="{cert_hex}">\n      <seinfo value="platform"/>\n    </signer>\n'
+    for plat_mac in [
+        fs_dir / "system" / "system" / "system" / "etc" / "selinux" / "plat_mac_permissions.xml",
+        fs_dir / "system" / "system" / "etc" / "selinux" / "plat_mac_permissions.xml",
+    ]:
+        if plat_mac.exists():
+            content = plat_mac.read_text(encoding="utf-8")
+            if cert_hex not in content:
+                if "</policy>" in content:
+                    new_content = content.replace("</policy>", f"{signer_xml}</policy>", 1)
+                    plat_mac.write_text(new_content, encoding="utf-8")
+                    logger.success(f"  [-] Registered custom platform signer in {plat_mac.relative_to(fs_dir)}")
+            else:
+                logger.info(f"  [-] Custom platform signer already registered in {plat_mac.relative_to(fs_dir)}")
+
+    settings_rule = "user=system name=com.android.settings domain=system_app type=system_app_data_file\n"
+    for seapp in [
+        fs_dir / "system" / "system" / "system" / "etc" / "selinux" / "plat_seapp_contexts",
+        fs_dir / "system" / "system" / "etc" / "selinux" / "plat_seapp_contexts",
+        fs_dir / "system" / "system" / "system_ext" / "etc" / "selinux" / "system_ext_seapp_contexts",
+    ]:
+        if seapp.exists():
+            content = seapp.read_text(encoding="utf-8")
+            if "name=com.android.settings" not in content:
+                new_content = settings_rule + content
+                seapp.write_text(new_content, encoding="utf-8")
+                logger.success(f"  [-] Injected system_app rule for Settings into {seapp.relative_to(fs_dir)}")
+
+
 def apply(context):
     fs_dir = context["fs_dir"]
     base_dir = context["base_dir"]
     logger = context["logger"]
+
+    cert_pem = base_dir / "security" / "aosp_platform.x509.pem"
+    if not cert_pem.exists():
+        logger.warn(f"aosp_platform.x509.pem not found at {cert_pem}")
+        return False
+
+    with open(cert_pem, "r") as f:
+        lines = [l.strip() for l in f if "CERTIFICATE" not in l]
+    cert_hex = base64.b64decode("".join(lines)).hex().lower()
+
+    # 1. Align SELinux MMAC & seapp_contexts so custom-signed platform apps run in system_app domain
+    patch_selinux_platform_policy(fs_dir, cert_hex, logger)
 
     logger.info("Applying Custom Platform Signature patch to services.jar...")
 
@@ -28,15 +78,6 @@ def apply(context):
     if not services_jar.exists():
         logger.warn(f"services.jar not found in {fs_dir}")
         return False
-
-    cert_pem = base_dir / "security" / "aosp_platform.x509.pem"
-    if not cert_pem.exists():
-        logger.warn(f"aosp_platform.x509.pem not found at {cert_pem}")
-        return False
-
-    with open(cert_pem, "r") as f:
-        lines = [l.strip() for l in f if "CERTIFICATE" not in l]
-    cert_hex = base64.b64decode("".join(lines)).hex().lower()
 
     apktool_jar = base_dir / "bin" / "apktool.jar"
     java_bin = "/opt/homebrew/opt/openjdk/bin/java"
