@@ -957,32 +957,36 @@ def apply(context):
 
     librepods_apk_src = base_dir / "librepods" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
     if not librepods_apk_src.exists():
+        librepods_apk_src = base_dir / "input" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
+    if not librepods_apk_src.exists():
         librepods_apk_src = base_dir / ".." / "librepods" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
     if librepods_apk_src.exists():
-        librepods_dir = prod_root / "priv-app" / "LibrePods"
-        librepods_dir.mkdir(parents=True, exist_ok=True)
-        librepods_apk_dst = librepods_dir / "LibrePods.apk"
-        shutil.copyfile(librepods_apk_src, librepods_apk_dst)
-        librepods_apk_dst.chmod(0o644)
-        perm_dir = prod_root / "etc" / "permissions"
-        perm_dir.mkdir(parents=True, exist_ok=True)
-        perm_file = perm_dir / "privapp-permissions-librepods.xml"
+        for dest_priv in [sys_root / "system/priv-app", prod_root / "priv-app"]:
+            if dest_priv.exists():
+                librepods_dir = dest_priv / "LibrePods"
+                librepods_dir.mkdir(parents=True, exist_ok=True)
+                librepods_apk_dst = librepods_dir / "LibrePods.apk"
+                shutil.copyfile(librepods_apk_src, librepods_apk_dst)
+                librepods_apk_dst.chmod(0o644)
+
         perm_content = '''<?xml version="1.0" encoding="utf-8"?>
 <!-- LibrePods privileged permissions -->
 <permissions>
     <privapp-permissions package="me.kavishdevar.librepods">
         <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
-        <permission name="android.permission.BLUETOOTH_CONNECT" />
-        <permission name="android.permission.BLUETOOTH_SCAN" />
-        <permission name="android.permission.ACCESS_FINE_LOCATION" />
-        <permission name="android.permission.ACCESS_COARSE_LOCATION" />
-        <permission name="android.permission.BLUETOOTH_ADVERTISE" />
-        <permission name="android.permission.BLUETOOTH_MANAGE" />
+        <permission name="android.permission.MODIFY_PHONE_STATE" />
+        <permission name="android.permission.LOCAL_MAC_ADDRESS" />
+        <permission name="android.permission.INTERACT_ACROSS_USERS" />
     </privapp-permissions>
 </permissions>
 '''
-        perm_file.write_text(perm_content, encoding="utf-8")
-        logger.success("  [-] Bundled LibrePods APK & permissions in product/priv-app/LibrePods/")
+        for pdir in [sys_root / "system/etc/permissions", prod_root / "etc/permissions"]:
+            if pdir.exists():
+                pfile = pdir / "privapp-permissions-librepods.xml"
+                pfile.write_text(perm_content, encoding="utf-8")
+                pfile.chmod(0o644)
+
+        logger.success("  [-] Bundled LibrePods APK & permissions in system/priv-app & product/priv-app")
 
     # =========================================================================
     # 12. Floating Feature & CSC Feature Injection
