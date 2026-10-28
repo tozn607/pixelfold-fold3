@@ -67,15 +67,6 @@ def patch_bpfloader_stubs(bpfloader_path, logger):
         return False
     offset = data.find(BPF_STUB_R1)
     data[offset:offset + len(BPF_STUB_R1)] = BPF_STUB_R0
-
-    # Also patch all 0660 DAC permissions (02 36 80 52) to 0666 (c2 36 80 52)
-    # so network_stack (UID 1073) and any other process can read/write the pinned BPF maps
-    dac_orig = bytes.fromhex("02368052")
-    dac_patch = bytes.fromhex("c2368052")
-    mode_count = data.count(dac_orig)
-    if mode_count > 0:
-        data = bytearray(bytes(data).replace(dac_orig, dac_patch))
-        logger.success(f"  [-] Patched {mode_count} BPF object file permissions in {path.name} to 0666")
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as f:
         f.write(data)
