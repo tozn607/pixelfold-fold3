@@ -576,8 +576,10 @@ def apply(context):
         vendor_root / "etc/init/init.q5q.rc",
     ]:
         if q2q_rc.exists():
-            patch_file_content(q2q_rc, r'/sys/fs/cgroup/freezer/cgroup\.procs', '/dev/null')
-            patch_file_content(q2q_rc, r'/dev/freezer/frozen/cgroup\.procs', '/dev/null')
-            patch_file_content(q2q_rc, r'/dev/freezer/thaw/cgroup\.procs', '/dev/null')
+            # Comment out obsolete freezer cgroup.procs nodes that do not exist on Linux 5.4 / cgroup v2
+            patch_file_content(q2q_rc, r'^(.*\/cgroup\.procs.*)$', r'# \1')
+            # Clean up any bad legacy /dev/null permissions if previously injected
+            patch_file_content(q2q_rc, r'^(.*system system /dev/null.*)$', r'# \1')
+            patch_file_content(q2q_rc, r'^(.*chmod 0644 /dev/null.*)$', r'# \1')
 
     return True
