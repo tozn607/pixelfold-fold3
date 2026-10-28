@@ -617,6 +617,8 @@ def apply(context):
         if "(allow init system_lib_file (file (mounton)))" not in cil_content:
             cil_content = cil_content.rstrip("\n") + (
                 "\n\n(allow init system_lib_file (file (mounton)))\n"
+                "(allow init system_file (file (mounton)))\n"
+                "(allow init system_file (dir (mounton)))\n"
                 "(typepermissive init)\n"
             )
             logger.success("  [-] Allowed init to bind-mount the tethering ringbuf shim")
@@ -831,6 +833,30 @@ def apply(context):
             "    chmod 0775 /dev/freezer\n"
         )
 
+        # Ensure /dev/null permissions are protected against corruption
+        if "chmod 0666 /dev/null" not in init_text:
+            dev_null_fix = (
+                "\non early-init\n"
+                "    chmod 0666 /dev/null\n"
+                "    chown root root /dev/null\n"
+                "\non boot\n"
+                "    chmod 0666 /dev/null\n"
+                "    chown root root /dev/null\n"
+            )
+            init_text += dev_null_fix
+
+        # iOS Emojis dynamic bind mount
+        if "persist.sys.neva.ios_emoji" not in init_text:
+            emoji_rc = (
+                "\non property:persist.sys.neva.ios_emoji=1\n"
+                "    mount none /system/fonts/AppleColorEmoji.ttf /system/fonts/SamsungColorEmoji.ttf bind\n"
+                "    mount none /system/fonts/AppleColorEmoji.ttf /system/fonts/NotoColorEmoji.ttf bind\n"
+                "\non property:persist.sys.neva.ios_emoji=0\n"
+                "    umount /system/fonts/SamsungColorEmoji.ttf\n"
+                "    umount /system/fonts/NotoColorEmoji.ttf\n"
+            )
+            init_text += emoji_rc
+
         with open(main_init_rc, "w", encoding="utf-8") as f:
             f.write(init_text)
         logger.success("  [-] Injected cgroup v2 directories, bpfloader bypass, safe boringssl test, and freezer permissions into init.rc")
@@ -857,22 +883,32 @@ def apply(context):
             logger.success("  [-] Installed zygote_next kernel capability compat shim")
 
     # =========================================================================
-    # 11. Custom Emoji Font, LibrePods APK & SDHMS Warning Suppression
+    # 11. Custom Emoji Font (iOS / Stock toggleable), LibrePods APK & SDHMS Warning Suppression
     # =========================================================================
-    emoji_font = base_dir / "assets" / "NotoColorEmoji.ttf"
-    if not emoji_font.exists():
-        emoji_font = base_dir / "NotoColorEmoji.ttf"
-    if emoji_font.exists():
-        font_dir = sys_root / "system/fonts"
-        if font_dir.exists():
-            try:
-                for dst_name in ("NotoColorEmoji.ttf", "SamsungColorEmoji.ttf"):
-                    dst = font_dir / dst_name
-                    shutil.copyfile(emoji_font, dst)
-                    dst.chmod(0o644)
-                logger.success("  [-] Emoji fonts injected successfully (NotoColorEmoji.ttf + SamsungColorEmoji.ttf)")
-            except Exception as e:
-                logger.warn(f"  [!] Emoji font injection failed: {e}")
+    ios_font = base_dir / "assets" / "AppleColorEmoji.ttf"
+    if not ios_font.exists():
+        ios_font = base_dir / "assets" / "NotoColorEmoji.ttf"
+    stock_font = base_dir / "assets" / "SamsungColorEmoji.ttf"
+
+    font_dir = sys_root / "system/fonts"
+    if font_dir.exists():
+        try:
+            # Install stock emoji font as default
+            if stock_font.exists():
+                dst_samsung = font_dir / "SamsungColorEmoji.ttf"
+                shutil.copyfile(stock_font, dst_samsung)
+                dst_samsung.chmod(0o644)
+                dst_noto = font_dir / "NotoColorEmoji.ttf"
+                shutil.copyfile(stock_font, dst_noto)
+                dst_noto.chmod(0o644)
+            # Install iOS emoji font as AppleColorEmoji.ttf for toggleable bind mount
+            if ios_font.exists():
+                dst_apple = font_dir / "AppleColorEmoji.ttf"
+                shutil.copyfile(ios_font, dst_apple)
+                dst_apple.chmod(0o644)
+            logger.success("  [-] Emoji fonts installed (Stock default + AppleColorEmoji.ttf toggleable)")
+        except Exception as e:
+            logger.warn(f"  [!] Emoji font installation failed: {e}")
 
     whitelist_xml = sys_root / "system/etc/sysconfig/hiddenapi-package-whitelist.xml"
     if whitelist_xml.exists():

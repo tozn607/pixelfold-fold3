@@ -9,4 +9,6 @@
     <SecSwitchPreference android:title="@string/neva_max_refresh_rate_title" android:key="neva_max_refresh_rate" settings:controller="io.nevaos.neva.settings.ui.ForceMaxRefreshRatePreferenceController" />
     <com.samsung.android.settings.widget.SecInsetCategoryPreference />
     <SecSwitchPreference android:title="@string/neva_boot_sound_title" android:key="neva_boot_sound" settings:controller="io.nevaos.neva.settings.ui.BootSoundPreferenceController" />
+    <com.samsung.android.settings.widget.SecInsetCategoryPreference />
+    <SecSwitchPreference android:title="@string/neva_ios_emoji_title" android:key="neva_ios_emoji" android:summary="@string/neva_ios_emoji_summary" settings:controller="io.nevaos.neva.settings.ui.IOSEmojiPreferenceController" />
 </PreferenceScreen>
