@@ -3,10 +3,6 @@
 .source "IOSEmojiPreferenceController.java"
 
 
-# instance fields
-.field public mRebootDialog:Landroidx/appcompat/app/AlertDialog;
-
-
 # direct methods
 .method public constructor <init>(Landroid/content/Context;Ljava/lang/String;)V
     .locals 0
@@ -139,7 +135,7 @@
 .end method
 
 .method public setChecked(Z)Z
-    .locals 2
+    .locals 5
 
     const-string v0, "persist.sys.neva.ios_emoji"
 
@@ -155,26 +151,46 @@
     :goto_0
     invoke-static {v0, v1}, Landroid/os/SemSystemProperties;->set(Ljava/lang/String;Ljava/lang/String;)V
 
-    iget-object v0, p0, Lio/nevaos/neva/settings/ui/IOSEmojiPreferenceController;->mRebootDialog:Landroidx/appcompat/app/AlertDialog;
+    iget-object p0, p0, Lcom/android/settingslib/core/AbstractPreferenceController;->mContext:Landroid/content/Context;
 
-    if-nez v0, :cond_1
+    const-string p1, "Restart required to apply changes."
 
-    iget-object v0, p0, Lcom/android/settingslib/core/AbstractPreferenceController;->mContext:Landroid/content/Context;
-
-    invoke-static {v0}, Lio/nevaos/neva/utils/Utils;->createRebootDialog(Landroid/content/Context;)Landroidx/appcompat/app/AlertDialog;
+    :try_start_0
+    invoke-virtual {p0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
 
     move-result-object v0
 
-    iput-object v0, p0, Lio/nevaos/neva/settings/ui/IOSEmojiPreferenceController;->mRebootDialog:Landroidx/appcompat/app/AlertDialog;
+    const-string v1, "neva_dialog_reboot_msg"
 
+    const-string v2, "string"
+
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-virtual {v0, v1, v2, v3}, Landroid/content/res/Resources;->getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I
+
+    move-result v0
+
+    if-eqz v0, :cond_1
+
+    invoke-virtual {p0, v0}, Landroid/content/Context;->getString(I)Ljava/lang/String;
+
+    move-result-object p1
+    :try_end_0
+    .catchall {:try_start_0 .. :try_end_0} :catch_all_0
+
+    :catch_all_0
     :cond_1
-    iget-object p0, p0, Lio/nevaos/neva/settings/ui/IOSEmojiPreferenceController;->mRebootDialog:Landroidx/appcompat/app/AlertDialog;
+    const/4 v0, 0x1
 
-    invoke-virtual {p0}, Landroid/app/Dialog;->show()V
+    invoke-static {p0, p1, v0}, Landroid/widget/Toast;->makeText(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;
 
-    const/4 p0, 0x1
+    move-result-object p0
 
-    return p0
+    invoke-virtual {p0}, Landroid/widget/Toast;->show()V
+
+    return v0
 .end method
 
 .method public bridge synthetic useDynamicSliceSummary()Z
