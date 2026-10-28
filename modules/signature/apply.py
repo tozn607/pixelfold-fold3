@@ -16,12 +16,13 @@ from pathlib import Path
 
 def patch_selinux_platform_policy(fs_dir: Path, cert_hex: str, logger):
     """
-    Registers the custom AOSP platform certificate in plat_mac_permissions.xml
-    and ensures com.android.settings is explicitly mapped to system_app in plat_seapp_contexts.
-    This guarantees that SecSettings.apk runs in u:r:system_app:s0 with access to proprietary
-    services like sem_wifi (preventing WifiSettings crash in Setup Wizard).
+    Registers the custom AOSP platform certificate in plat_mac_permissions.xml.
+    This ensures SELinuxMMAC assigns seinfo="platform" to apps signed with our
+    custom AOSP platform key (like SecSettings.apk). With seinfo="platform" and
+    user=system (UID 1000), plat_seapp_contexts automatically routes them to
+    domain=system_app with access to proprietary services like sem_wifi.
     """
-    logger.info("Aligning SELinux MMAC & seapp_contexts for custom platform signature...")
+    logger.info("Aligning SELinux MMAC policy for custom platform signature...")
 
     signer_xml = f'    <signer signature="{cert_hex}">\n      <seinfo value="platform"/>\n    </signer>\n'
     for plat_mac in [
@@ -37,19 +38,6 @@ def patch_selinux_platform_policy(fs_dir: Path, cert_hex: str, logger):
                     logger.success(f"  [-] Registered custom platform signer in {plat_mac.relative_to(fs_dir)}")
             else:
                 logger.info(f"  [-] Custom platform signer already registered in {plat_mac.relative_to(fs_dir)}")
-
-    settings_rule = "user=system name=com.android.settings domain=system_app type=system_app_data_file\n"
-    for seapp in [
-        fs_dir / "system" / "system" / "system" / "etc" / "selinux" / "plat_seapp_contexts",
-        fs_dir / "system" / "system" / "etc" / "selinux" / "plat_seapp_contexts",
-        fs_dir / "system" / "system" / "system_ext" / "etc" / "selinux" / "system_ext_seapp_contexts",
-    ]:
-        if seapp.exists():
-            content = seapp.read_text(encoding="utf-8")
-            if "name=com.android.settings" not in content:
-                new_content = settings_rule + content
-                seapp.write_text(new_content, encoding="utf-8")
-                logger.success(f"  [-] Injected system_app rule for Settings into {seapp.relative_to(fs_dir)}")
 
 
 def apply(context):
