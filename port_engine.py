@@ -1162,31 +1162,39 @@ class PortEngine:
     # attached because libnetd_updatable_init is no-op'd, so 0 is safe.
     BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
     BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
+    BPF_FCHMODAT_RE = re.compile(b"\xa8\x06\x80\x52[\x02\x82][\x06\x24\x26\x30\x36]\x80\x52")
+    BPF_FCHMODAT_0777 = bytes.fromhex("a8068052e23f8052")  # mov w8, #0x35; mov w2, #0x1ff (0777)
 
     def patch_bpfloader_stubs(self, bpfloader_path):
-        """Rewrite the fake loader's shared BPF stub template to return 0."""
+        """Rewrite the fake loader's shared BPF stub template to return 0 and set 0777 mode on pinned objects."""
         path = Path(bpfloader_path)
         if not path.exists():
             Logger.warn(f"  [!] {path} not found; skipping BPF stub patch")
             return False
         data = bytearray(path.read_bytes())
         count = data.count(self.BPF_STUB_R1)
-        if count != 1:
+        if count == 1:
+            offset = data.find(self.BPF_STUB_R1)
+            data[offset:offset + len(self.BPF_STUB_R1)] = self.BPF_STUB_R0
+        elif data.count(self.BPF_STUB_R0) < 1:
             Logger.warn(
-                f"  [!] Expected exactly one BPF stub template in {path.name}, found {count}; "
+                f"  [!] Expected BPF stub template in {path.name}, found {count}; "
                 "cellular data may still be rejected by netd's bw_penalty_box"
             )
             return False
-        offset = data.find(self.BPF_STUB_R1)
-        data[offset:offset + len(self.BPF_STUB_R1)] = self.BPF_STUB_R0
+
+        chmod_patched = 0
+        for m in self.BPF_FCHMODAT_RE.finditer(bytes(data)):
+            data[m.start():m.end()] = self.BPF_FCHMODAT_0777
+            chmod_patched += 1
+
         tmp = path.with_name(path.name + ".tmp")
         with open(tmp, "wb") as f:
             f.write(data)
         os.chmod(tmp, 0o755)
         os.replace(tmp, path)
         Logger.success(
-            "  [-] Patched fake BPF stubs to return 0 (no-match); "
-            "netd bw_penalty_box will no longer REJECT cellular traffic"
+            f"  [-] Patched fake BPF stubs to return 0 and widened {chmod_patched} pinned BPF fchmodat mode(s) to 0777"
         )
         return True
 
@@ -1211,6 +1219,9 @@ class PortEngine:
     RINGBUF_LOOPBACK_START_OFFSET = 0x12110
     RINGBUF_LOOPBACK_START_ORIG = bytes.fromhex("3f2303d5ff4301d1")
     RINGBUF_LOOPBACK_START_PATCH = bytes.fromhex("20008052c0035fd6")
+    RINGBUF_CLAT_SPAWN_OFFSET = 0xD2A8
+    RINGBUF_CLAT_SPAWN_ORIG = bytes.fromhex("01288052")
+    RINGBUF_CLAT_SPAWN_PATCH = bytes.fromhex("01088052")
 
     def _build_ringbuf_shim_lib(self, capex):
         """Extract, verify and patch libservice-connectivity.so. Returns bytes or None."""
@@ -1253,7 +1264,7 @@ class PortEngine:
                         f"(expected {self.RINGBUF_SHIM_BUILD_ID}); skipping")
             return None
         off = self.RINGBUF_SHIM_OFFSET
-        if lib[off:off + len(self.RINGBUF_SHIM_ORIG)] != self.RINGBUF_SHIM_ORIG:
+        if lib[off:off + len(self.RINGBUF_SHIM_ORIG)] not in (self.RINGBUF_SHIM_ORIG, self.RINGBUF_SHIM_PATCH):
             Logger.warn("  [!] Ringbuf shim: unexpected bytes at patch offset; skipping")
             return None
         patched = bytearray(lib)
@@ -1264,9 +1275,11 @@ class PortEngine:
              self.RINGBUF_LOOPBACK_BRANCH_PATCH, "loopback error branch"),
             (self.RINGBUF_LOOPBACK_START_OFFSET, self.RINGBUF_LOOPBACK_START_ORIG,
              self.RINGBUF_LOOPBACK_START_PATCH, "loopback Start()"),
+            (self.RINGBUF_CLAT_SPAWN_OFFSET, self.RINGBUF_CLAT_SPAWN_ORIG,
+             self.RINGBUF_CLAT_SPAWN_PATCH, "ClatCoordinator posix_spawnattr_setflags"),
         )
         for eoff, eorig, epatch, label in extra_patches:
-            if patched[eoff:eoff + len(eorig)] != eorig:
+            if patched[eoff:eoff + len(eorig)] not in (eorig, epatch):
                 Logger.warn(f"  [!] Ringbuf shim: unexpected bytes at {label}; skipping")
                 return None
             patched[eoff:eoff + len(epatch)] = epatch

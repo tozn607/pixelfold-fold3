@@ -49,32 +49,40 @@ def elf_build_id(data):
 
 BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
 BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
+BPF_FCHMODAT_RE = re.compile(b"\xa8\x06\x80\x52[\x02\x82][\x06\x24\x26\x30\x36]\x80\x52")
+BPF_FCHMODAT_0777 = bytes.fromhex("a8068052e23f8052")  # mov w8, #0x35; mov w2, #0x1ff (0777)
 
 
 def patch_bpfloader_stubs(bpfloader_path, logger):
-    """Rewrite the fake loader's shared BPF stub template to return 0."""
+    """Rewrite the fake loader's shared BPF stub template to return 0 and set 0777 mode on pinned objects."""
     path = Path(bpfloader_path)
     if not path.exists():
         logger.warn(f"  [!] {path} not found; skipping BPF stub patch")
         return False
     data = bytearray(path.read_bytes())
     count = data.count(BPF_STUB_R1)
-    if count != 1:
+    if count == 1:
+        offset = data.find(BPF_STUB_R1)
+        data[offset:offset + len(BPF_STUB_R1)] = BPF_STUB_R0
+    elif data.count(BPF_STUB_R0) < 1:
         logger.warn(
-            f"  [!] Expected exactly one BPF stub template in {path.name}, found {count}; "
+            f"  [!] Expected BPF stub template in {path.name}, found {count}; "
             "cellular data may still be rejected by netd's bw_penalty_box"
         )
         return False
-    offset = data.find(BPF_STUB_R1)
-    data[offset:offset + len(BPF_STUB_R1)] = BPF_STUB_R0
+
+    chmod_patched = 0
+    for m in BPF_FCHMODAT_RE.finditer(bytes(data)):
+        data[m.start():m.end()] = BPF_FCHMODAT_0777
+        chmod_patched += 1
+
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as f:
         f.write(data)
     os.chmod(tmp, 0o755)
     os.replace(tmp, path)
     logger.success(
-        "  [-] Patched fake BPF stubs to return 0 (no-match); "
-        "netd bw_penalty_box will no longer REJECT cellular traffic"
+        f"  [-] Patched fake BPF stubs to return 0 and widened {chmod_patched} pinned BPF fchmodat mode(s) to 0777"
     )
     return True
 
@@ -89,6 +97,9 @@ RINGBUF_LOOPBACK_BRANCH_PATCH = bytes.fromhex("1f2003d5")
 RINGBUF_LOOPBACK_START_OFFSET = 0x12110
 RINGBUF_LOOPBACK_START_ORIG = bytes.fromhex("3f2303d5ff4301d1")
 RINGBUF_LOOPBACK_START_PATCH = bytes.fromhex("20008052c0035fd6")
+RINGBUF_CLAT_SPAWN_OFFSET = 0xD2A8
+RINGBUF_CLAT_SPAWN_ORIG = bytes.fromhex("01288052")
+RINGBUF_CLAT_SPAWN_PATCH = bytes.fromhex("01088052")
 
 
 def build_ringbuf_shim_lib(capex, bin_dir, logger):
@@ -133,7 +144,7 @@ def build_ringbuf_shim_lib(capex, bin_dir, logger):
                     f"(expected {RINGBUF_SHIM_BUILD_ID}); skipping")
         return None
     off = RINGBUF_SHIM_OFFSET
-    if lib[off:off + len(RINGBUF_SHIM_ORIG)] != RINGBUF_SHIM_ORIG:
+    if lib[off:off + len(RINGBUF_SHIM_ORIG)] not in (RINGBUF_SHIM_ORIG, RINGBUF_SHIM_PATCH):
         logger.warn("  [!] Ringbuf shim: unexpected bytes at patch offset; skipping")
         return None
     patched = bytearray(lib)
@@ -144,9 +155,11 @@ def build_ringbuf_shim_lib(capex, bin_dir, logger):
          RINGBUF_LOOPBACK_BRANCH_PATCH, "loopback error branch"),
         (RINGBUF_LOOPBACK_START_OFFSET, RINGBUF_LOOPBACK_START_ORIG,
          RINGBUF_LOOPBACK_START_PATCH, "loopback Start()"),
+        (RINGBUF_CLAT_SPAWN_OFFSET, RINGBUF_CLAT_SPAWN_ORIG,
+         RINGBUF_CLAT_SPAWN_PATCH, "ClatCoordinator posix_spawnattr_setflags"),
     )
     for eoff, eorig, epatch, label in extra_patches:
-        if patched[eoff:eoff + len(eorig)] != eorig:
+        if patched[eoff:eoff + len(eorig)] not in (eorig, epatch):
             logger.warn(f"  [!] Ringbuf shim: unexpected bytes at {label}; skipping")
             return None
         patched[eoff:eoff + len(epatch)] = epatch
@@ -224,7 +237,7 @@ def apply(context):
             "    seclabel u:r:bpfloader:s0\n"
             "    oneshot\n\n"
             "on load-bpf-programs\n"
-            "    start bpfloader\n"
+            "    exec_start bpfloader\n"
             "    setprop bpf.progs_loaded 1\n"
             "    start netd\n\n"
             "on property:bpf.progs_loaded=1\n"
@@ -232,7 +245,7 @@ def apply(context):
             "    mkdir /dev/var/run 0777 root root\n"
             "    chmod 0777 /sys/fs/bpf/tethering\n"
             "    chown root network_stack /sys/fs/bpf/tethering\n"
-            "    exec - root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*\"\n"
+            "    exec u:r:init:s0 root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod -R 0777 /sys/fs/bpf\"\n"
             "    start netd\n",
             encoding="utf-8"
         )
@@ -343,8 +356,33 @@ def apply(context):
             if stubbed:
                 logger.success(f"  [-] Stubbed {stubbed}/8 Samsung controller initMaps routines in netd (EOPNOTSUPP)")
 
+            # Patch TetherController::startTethering posix_spawnattr_setflags:
+            # Clear POSIX_SPAWN_CLOEXEC_DEFAULT (0x100) so Bionic's ApplyAttrs does not
+            # call close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) which fails on Linux 5.4
+            # and causes the dnsmasq child to _exit(127) before execve.
+            if len(netd_data) > 0xCDBCC and netd_data[0xCDBC8:0xCDBCC] in (
+                bytes.fromhex("01288052"),
+                bytes.fromhex("01088052"),
+            ):
+                netd_data[0xCDBC8:0xCDBCC] = bytes.fromhex("01088052")  # mov w1, #0x40 (POSIX_SPAWN_USEVFORK)
+                logger.success("  [-] Patched netd TetherController::startTethering posix_spawn flags (0x140 -> 0x40) for Linux 5.4 dnsmasq spawn")
+
         with open(netd_bin, "wb") as f:
             f.write(netd_data)
+
+    # Patch bootstrap libc.so ApplyAttrs to ignore close_range(CLOSE_RANGE_CLOEXEC) failure on Linux 5.4
+    bootstrap_libc = sys_root / "system/lib64/bootstrap/libc.so"
+    if bootstrap_libc.exists():
+        with open(bootstrap_libc, "rb") as f:
+            blc_data = bytearray(f.read())
+        if len(blc_data) > 0xC3E54 and blc_data[0xC3E4C:0xC3E54] in (
+            bytes.fromhex("df710194e0000035"),
+            bytes.fromhex("df7101941f2003d5"),
+        ):
+            blc_data[0xC3E50:0xC3E54] = bytes.fromhex("1f2003d5")  # nop out cbnz w0, _exit
+            with open(bootstrap_libc, "wb") as f:
+                f.write(blc_data)
+            logger.success("  [-] Patched bootstrap/libc.so ApplyAttrs to ignore close_range(CLOSE_RANGE_CLOEXEC) failure on Linux 5.4")
 
     # Relax mremap in media.c2 seccomp policy to prevent SIGSYS
     c2_pol = vendor_root / "etc/seccomp_policy/samsung.software.media.c2-base-policy"
@@ -650,6 +688,17 @@ def apply(context):
             )
             logger.success("  [-] Allowed init to bind-mount the tethering ringbuf shim")
 
+        if "(typepermissive dnsmasq)" not in cil_content:
+            cil_content = cil_content.rstrip("\n") + (
+                "\n(allow network_stack fs_bpf (dir (ioctl read getattr lock open watch watch_reads search)))\n"
+                "(allow network_stack fs_bpf (file (ioctl read write getattr lock append map open watch watch_reads)))\n"
+                "(allow network_stack fs_bpf_tethering (dir (ioctl read getattr lock open watch watch_reads search)))\n"
+                "(allow network_stack fs_bpf_tethering (file (ioctl read write getattr lock append map open watch watch_reads)))\n"
+                "(typepermissive dnsmasq)\n"
+                "(typepermissive network_stack)\n"
+            )
+            logger.success("  [-] Added SELinux BPF rules and permissive domains for dnsmasq and network_stack")
+
         with open(plat_cil, "w", encoding="utf-8") as f:
             f.write(cil_content)
 
@@ -887,6 +936,10 @@ def apply(context):
             init_text += emoji_rc
 
         # Tethering BPF & dnsmasq PID permissions fix
+        init_text = init_text.replace(
+            '    exec - root root -- /system/bin/sh -c "chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*"\n',
+            '    exec u:r:init:s0 root root -- /system/bin/sh -c "chown -R root:network_stack /sys/fs/bpf/tethering; chmod -R 0777 /sys/fs/bpf"\n',
+        )
         if "chown -R root:network_stack /sys/fs/bpf/tethering" not in init_text:
             tether_bpf_fix = (
                 "\non property:bpf.progs_loaded=1\n"
@@ -894,7 +947,7 @@ def apply(context):
                 "    mkdir /dev/var/run 0777 root root\n"
                 "    chmod 0777 /sys/fs/bpf/tethering\n"
                 "    chown root network_stack /sys/fs/bpf/tethering\n"
-                "    exec - root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*\"\n"
+                "    exec u:r:init:s0 root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod -R 0777 /sys/fs/bpf\"\n"
             )
             init_text += tether_bpf_fix
 
