@@ -70,10 +70,10 @@ show_help() {
     echo "  --resume          Resume where previous run left off (default behavior)"
     echo "  --clean           Wipe intermediate workspace and restart from scratch"
     echo "  --status          Show current build & checkpoint status"
-    echo "  --format <FMT>    Output format: 'img' (default), 'tar' (Odin TAR only), 'both' (images + TAR)"
-    echo "  --img             Build only .img files (super.img & vendor_boot.img for TWRP/fastboot) (Default)"
-    echo "  --tar             Build Odin .tar package (AP slot flashable)"
-    echo "  --both            Build both .img files and Odin .tar package"
+    echo "  --format <FMT>    Packaging format: 'img' (default) or 'package'"
+    echo "  --img, --no-tar   Option 1: Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)"
+    echo "  --package, --tar  Option 2: Odin TAR and Fastboot/TWRP ZIP archives with versioned naming"
+    echo "  --release         Alias for --package (Option 2)"
     echo "  --step <STAGE>    Force execution of a specific stage"
     echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb)"
     echo "  --raw             Generate raw unsparse super.img (default is sparse)"
@@ -112,14 +112,9 @@ while [[ $# -gt 0 ]]; do
             FORMAT_SELECTED="img"
             shift
             ;;
-        --tar)
-            ARGS+=("--format" "tar")
-            FORMAT_SELECTED="tar"
-            shift
-            ;;
-        --both)
-            ARGS+=("--format" "both")
-            FORMAT_SELECTED="both"
+        --package|--release|--tar|--both)
+            ARGS+=("--format" "package")
+            FORMAT_SELECTED="package"
             shift
             ;;
         --step)
@@ -169,16 +164,12 @@ if [ ${#ARGS[@]} -eq 0 ] && [ -t 0 ]; then
 
     echo ""
     echo "Select output packaging format:"
-    echo "  1) Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default)"
-    echo "  2) Only Odin-flashable .tar (for Samsung Odin AP flash)"
-    echo "  3) Both .img and Odin .tar (covers Odin, TWRP & Fastboot)"
-    read -rp "Enter choice [1-3, default=1]: " fmt_choice
+    echo "  1) Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)"
+    echo "  2) Odin-flashable .tar & Fastboot/TWRP ZIP (for Samsung Odin AP flash & TWRP/Fastboot releases)"
+    read -rp "Enter choice [1-2, default=1]: " fmt_choice
     case "$fmt_choice" in
         2)
-            ARGS+=("--format" "tar")
-            ;;
-        3)
-            ARGS+=("--format" "both")
+            ARGS+=("--format" "package")
             ;;
         *)
             ARGS+=("--format" "img")
