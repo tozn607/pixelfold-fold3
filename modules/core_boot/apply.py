@@ -977,7 +977,26 @@ def apply(context):
                 pfile.write_text(perm_content, encoding="utf-8")
                 pfile.chmod(0o644)
 
-        logger.success("  [-] Bundled LibrePods APK & permissions in system/priv-app & product/priv-app")
+        # Allow LibrePods in Samsung PackageManager preload allowlist (PMRune.PM_ALLOWED_SYSTEM_PRELOAD_APPS)
+        for sdir in [sys_root / "system/etc/sysconfig", prod_root / "etc/sysconfig"]:
+            if sdir.exists():
+                preload_xml = sdir / "allowed-system-preload-apps.xml"
+                if preload_xml.exists():
+                    ptext = preload_xml.read_text(encoding="utf-8", errors="ignore")
+                    if 'package="me.kavishdevar.librepods"' not in ptext:
+                        ptext = ptext.replace("</config>", "    <allowed-system-preload package=\"me.kavishdevar.librepods\"/>\n</config>")
+                        preload_xml.write_text(ptext, encoding="utf-8")
+                standalone_preload = sdir / "allowed-system-preload-librepods.xml"
+                standalone_preload.write_text(
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    '<config>\n'
+                    '    <allowed-system-preload package="me.kavishdevar.librepods" />\n'
+                    '</config>\n',
+                    encoding="utf-8"
+                )
+                standalone_preload.chmod(0o644)
+
+        logger.success("  [-] Bundled LibrePods APK, permissions & allowed-system-preload entries")
 
     # =========================================================================
     # 12. Floating Feature & CSC Feature Injection
