@@ -49,12 +49,10 @@ def elf_build_id(data):
 
 BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
 BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
-BPF_FCHMODAT_RE = re.compile(b"\xa8\x06\x80\x52[\x02\x82][\x06\x24\x26\x30\x36]\x80\x52")
-BPF_FCHMODAT_0777 = bytes.fromhex("a8068052e23f8052")  # mov w8, #0x35; mov w2, #0x1ff (0777)
 
 
 def patch_bpfloader_stubs(bpfloader_path, logger):
-    """Rewrite the fake loader's shared BPF stub template to return 0 and set 0777 mode on pinned objects."""
+    """Rewrite the fake loader's shared BPF stub template to return 0."""
     path = Path(bpfloader_path)
     if not path.exists():
         logger.warn(f"  [!] {path} not found; skipping BPF stub patch")
@@ -70,19 +68,14 @@ def patch_bpfloader_stubs(bpfloader_path, logger):
             "cellular data may still be rejected by netd's bw_penalty_box"
         )
         return False
-
-    chmod_patched = 0
-    for m in BPF_FCHMODAT_RE.finditer(bytes(data)):
-        data[m.start():m.end()] = BPF_FCHMODAT_0777
-        chmod_patched += 1
-
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as f:
         f.write(data)
     os.chmod(tmp, 0o755)
     os.replace(tmp, path)
     logger.success(
-        f"  [-] Patched fake BPF stubs to return 0 and widened {chmod_patched} pinned BPF fchmodat mode(s) to 0777"
+        "  [-] Patched fake BPF stubs to return 0 (no-match); "
+        "netd bw_penalty_box will no longer REJECT cellular traffic"
     )
     return True
 
@@ -100,6 +93,9 @@ RINGBUF_LOOPBACK_START_PATCH = bytes.fromhex("20008052c0035fd6")
 RINGBUF_CLAT_SPAWN_OFFSET = 0xD2A8
 RINGBUF_CLAT_SPAWN_ORIG = bytes.fromhex("01288052")
 RINGBUF_CLAT_SPAWN_PATCH = bytes.fromhex("01088052")
+RINGBUF_CLAT_ABORT_OFFSET = 0xBE58
+RINGBUF_CLAT_ABORT_ORIG = bytes.fromhex("000a0054")
+RINGBUF_CLAT_ABORT_PATCH = bytes.fromhex("1f2003d5")
 
 
 def build_ringbuf_shim_lib(capex, bin_dir, logger):
@@ -157,6 +153,8 @@ def build_ringbuf_shim_lib(capex, bin_dir, logger):
          RINGBUF_LOOPBACK_START_PATCH, "loopback Start()"),
         (RINGBUF_CLAT_SPAWN_OFFSET, RINGBUF_CLAT_SPAWN_ORIG,
          RINGBUF_CLAT_SPAWN_PATCH, "ClatCoordinator posix_spawnattr_setflags"),
+        (RINGBUF_CLAT_ABORT_OFFSET, RINGBUF_CLAT_ABORT_ORIG,
+         RINGBUF_CLAT_ABORT_PATCH, "ClatCoordinator mode check abort branch"),
     )
     for eoff, eorig, epatch, label in extra_patches:
         if patched[eoff:eoff + len(eorig)] not in (eorig, epatch):
@@ -245,7 +243,7 @@ def apply(context):
             "    mkdir /dev/var/run 0777 root root\n"
             "    chmod 0777 /sys/fs/bpf/tethering\n"
             "    chown root network_stack /sys/fs/bpf/tethering\n"
-            "    exec u:r:init:s0 root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod -R 0777 /sys/fs/bpf\"\n"
+            "    exec u:r:init:s0 root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*\"\n"
             "    start netd\n",
             encoding="utf-8"
         )
@@ -938,7 +936,7 @@ def apply(context):
         # Tethering BPF & dnsmasq PID permissions fix
         init_text = init_text.replace(
             '    exec - root root -- /system/bin/sh -c "chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*"\n',
-            '    exec u:r:init:s0 root root -- /system/bin/sh -c "chown -R root:network_stack /sys/fs/bpf/tethering; chmod -R 0777 /sys/fs/bpf"\n',
+            '    exec u:r:init:s0 root root -- /system/bin/sh -c "chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*"\n',
         )
         if "chown -R root:network_stack /sys/fs/bpf/tethering" not in init_text:
             tether_bpf_fix = (
@@ -947,7 +945,7 @@ def apply(context):
                 "    mkdir /dev/var/run 0777 root root\n"
                 "    chmod 0777 /sys/fs/bpf/tethering\n"
                 "    chown root network_stack /sys/fs/bpf/tethering\n"
-                "    exec u:r:init:s0 root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod -R 0777 /sys/fs/bpf\"\n"
+                "    exec u:r:init:s0 root root -- /system/bin/sh -c \"chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*\"\n"
             )
             init_text += tether_bpf_fix
 

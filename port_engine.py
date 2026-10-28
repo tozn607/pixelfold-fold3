@@ -1162,11 +1162,9 @@ class PortEngine:
     # attached because libnetd_updatable_init is no-op'd, so 0 is safe.
     BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
     BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
-    BPF_FCHMODAT_RE = re.compile(b"\xa8\x06\x80\x52[\x02\x82][\x06\x24\x26\x30\x36]\x80\x52")
-    BPF_FCHMODAT_0777 = bytes.fromhex("a8068052e23f8052")  # mov w8, #0x35; mov w2, #0x1ff (0777)
 
     def patch_bpfloader_stubs(self, bpfloader_path):
-        """Rewrite the fake loader's shared BPF stub template to return 0 and set 0777 mode on pinned objects."""
+        """Rewrite the fake loader's shared BPF stub template to return 0."""
         path = Path(bpfloader_path)
         if not path.exists():
             Logger.warn(f"  [!] {path} not found; skipping BPF stub patch")
@@ -1182,19 +1180,14 @@ class PortEngine:
                 "cellular data may still be rejected by netd's bw_penalty_box"
             )
             return False
-
-        chmod_patched = 0
-        for m in self.BPF_FCHMODAT_RE.finditer(bytes(data)):
-            data[m.start():m.end()] = self.BPF_FCHMODAT_0777
-            chmod_patched += 1
-
         tmp = path.with_name(path.name + ".tmp")
         with open(tmp, "wb") as f:
             f.write(data)
         os.chmod(tmp, 0o755)
         os.replace(tmp, path)
         Logger.success(
-            f"  [-] Patched fake BPF stubs to return 0 and widened {chmod_patched} pinned BPF fchmodat mode(s) to 0777"
+            "  [-] Patched fake BPF stubs to return 0 (no-match); "
+            "netd bw_penalty_box will no longer REJECT cellular traffic"
         )
         return True
 
@@ -1222,6 +1215,9 @@ class PortEngine:
     RINGBUF_CLAT_SPAWN_OFFSET = 0xD2A8
     RINGBUF_CLAT_SPAWN_ORIG = bytes.fromhex("01288052")
     RINGBUF_CLAT_SPAWN_PATCH = bytes.fromhex("01088052")
+    RINGBUF_CLAT_ABORT_OFFSET = 0xBE58
+    RINGBUF_CLAT_ABORT_ORIG = bytes.fromhex("000a0054")
+    RINGBUF_CLAT_ABORT_PATCH = bytes.fromhex("1f2003d5")
 
     def _build_ringbuf_shim_lib(self, capex):
         """Extract, verify and patch libservice-connectivity.so. Returns bytes or None."""
@@ -1277,6 +1273,8 @@ class PortEngine:
              self.RINGBUF_LOOPBACK_START_PATCH, "loopback Start()"),
             (self.RINGBUF_CLAT_SPAWN_OFFSET, self.RINGBUF_CLAT_SPAWN_ORIG,
              self.RINGBUF_CLAT_SPAWN_PATCH, "ClatCoordinator posix_spawnattr_setflags"),
+            (self.RINGBUF_CLAT_ABORT_OFFSET, self.RINGBUF_CLAT_ABORT_ORIG,
+             self.RINGBUF_CLAT_ABORT_PATCH, "ClatCoordinator mode check abort branch"),
         )
         for eoff, eorig, epatch, label in extra_patches:
             if patched[eoff:eoff + len(eorig)] not in (eorig, epatch):
