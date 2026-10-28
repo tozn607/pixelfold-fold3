@@ -1838,29 +1838,74 @@ class PortEngine:
         self.checkpoint.mark_done("stage_patch_vendor_boot")
         return out_vb
 
-    def stage_package_odin(self, super_img, vendor_boot_img=None, format_choice="both"):
-        if format_choice in ["tar", "both"]:
-            Logger.header("STAGE 8: GENERATE ODIN-FLASHABLE TAR ARCHIVE")
-            odin_tar = OUTPUT_DIR / "super.tar"
-            Logger.info(f"Creating Odin flashable archive: {odin_tar.name}...")
+    def get_release_name(self):
+        neva_info_path = BASE_DIR / "neva_info.json"
+        info = {}
+        if neva_info_path.exists():
+            try:
+                with open(neva_info_path, "r", encoding="utf-8") as f:
+                    info = json.load(f)
+            except Exception:
+                info = {}
+        target_cfg = self.config.get("target_device", {})
+        codename = info.get("device_codename") or target_cfg.get("codename", "q2q")
+        build_type = (info.get("build_type") or "beta").lower()
+        version = info.get("rom_version") or "1.0"
+        build_date = info.get("build_date") or datetime.datetime.now().strftime("%Y%m%d")
+        return f"nevaos-{codename}-{build_type}-{version}-{build_date}"
+
+    def stage_package(self, super_img, vendor_boot_img=None, format_choice="img"):
+        """
+        Packaging options:
+        1. Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)
+        2. Odin-flashable .tar (for Samsung Odin AP flash), and ZIP of flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot).
+           Format: nevaos-devicecodename-buildtype-version-builddate-filetype
+           Example: nevaos-q2q-beta-1.0-20261027-ODIN.tar and nevaos-q2q-beta-1.0-20261027-ZIP.zip
+        """
+        if format_choice in ["package", "release", "tar", "both"]:
+            Logger.header("STAGE 8: GENERATE ODIN TAR & FASTBOOT/TWRP ZIP ARCHIVES (OPTION 2)")
+            release_prefix = self.get_release_name()
+            odin_tar = OUTPUT_DIR / f"{release_prefix}-ODIN.tar"
+            zip_file = OUTPUT_DIR / f"{release_prefix}-ZIP.zip"
 
             tar_files = ["super.img"]
             if vendor_boot_img and vendor_boot_img.exists():
                 tar_files.append("vendor_boot.img")
                 Logger.info("Including patched vendor_boot.img in Odin TAR (enables EROFS & disables AVB)...")
 
-            cmd = ["tar", "-cf", str(odin_tar), "-C", str(OUTPUT_DIR)] + tar_files
-            subprocess.run(cmd, check=True)
+            # 1. Build Odin-flashable TAR
+            Logger.info(f"Creating Odin flashable archive: {odin_tar.name}...")
+            tar_cmd = ["tar", "-cf", str(odin_tar), "-C", str(OUTPUT_DIR)] + tar_files
+            subprocess.run(tar_cmd, check=True)
             Logger.success(f"Odin flashable TAR created: {odin_tar} ({odin_tar.stat().st_size / (1024**3):.2f} GB)")
 
-        if format_choice == "tar":
-            # If user wants ONLY tar, remove standalone .img files to save disk space
-            Logger.info("Format option 'tar' selected: removing standalone .img files from output/...")
-            super_img.unlink(missing_ok=True)
-            if vendor_boot_img:
-                vendor_boot_img.unlink(missing_ok=True)
+            # 2. Build ZIP of flashable .img files
+            Logger.info(f"Creating Fastboot/TWRP ZIP archive: {zip_file.name}...")
+            zip_files = list(tar_files)
+            vb_disabled = OUTPUT_DIR / "vbmeta_disabled.img"
+            if vb_disabled.exists():
+                zip_files.append("vbmeta_disabled.img")
 
-    def run(self, format_choice="both", sparse=True):
+            sevenzip_bin = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+            if sevenzip_bin:
+                zip_file.unlink(missing_ok=True)
+                cmd_7z = [str(sevenzip_bin), "a", "-tzip", "-mx=1", str(zip_file)] + zip_files
+                subprocess.run(cmd_7z, cwd=str(OUTPUT_DIR), check=True, stdout=subprocess.DEVNULL)
+            else:
+                import zipfile
+                with zipfile.ZipFile(zip_file, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                    for fn in zip_files:
+                        fp = OUTPUT_DIR / fn
+                        if fp.exists():
+                            zf.write(fp, arcname=fn)
+            Logger.success(f"Fastboot/TWRP ZIP created: {zip_file} ({zip_file.stat().st_size / (1024**3):.2f} GB)")
+            return odin_tar, zip_file
+
+        Logger.header("STAGE 8: PACKAGING (OPTION 1: STANDALONE IMAGES ONLY)")
+        Logger.info("Option 1 active: Retaining flashable .img files in output/ (no tar/zip packaging)")
+        return None, None
+
+    def run(self, format_choice="img", sparse=True):
         t_start = time.time()
         self.check_disk_space()
         self.find_firmwares()
@@ -1872,25 +1917,35 @@ class PortEngine:
         super_img = self.stage_build_super(sparse=sparse)
         vendor_boot_img = self.stage_patch_vendor_boot()
 
-        self.stage_package_odin(super_img, vendor_boot_img=vendor_boot_img, format_choice=format_choice)
+        odin_tar, zip_file = self.stage_package(super_img, vendor_boot_img=vendor_boot_img, format_choice=format_choice)
 
         elapsed = time.time() - t_start
         Logger.header("PORTING COMPLETE SUCCESSFULLY!")
         print(f"Elapsed Time: {elapsed // 60:.0f}m {elapsed % 60:.0f}s")
-        if format_choice in ["img", "both"]:
-            print(f"Flashable super.img:       {OUTPUT_DIR / 'super.img'}")
+        if odin_tar and zip_file:
+            print("Packaging: Option 2 (Odin TAR + Fastboot/TWRP ZIP)")
+            print(f"  Odin Flashable TAR:        {odin_tar}")
+            print(f"  Fastboot/TWRP ZIP:         {zip_file}")
+            print(f"  Flashable super.img:       {OUTPUT_DIR / 'super.img'}")
             if vendor_boot_img and vendor_boot_img.exists():
-                print(f"Flashable vendor_boot.img: {OUTPUT_DIR / 'vendor_boot.img'}")
-        if format_choice in ["tar", "both"]:
-            print(f"Odin Flashable TAR:        {OUTPUT_DIR / 'super.tar'}")
-
-        print("\nFlashing Instructions for Galaxy Z Fold 3:")
-        print("  Option A (Odin - Recommended):")
-        print("    Flash output/super.tar in the AP slot.")
-        print("    (Contains both super.img and patched vendor_boot.img for 1-click install!)")
-        print("  Option B (TWRP / Fastboot):")
-        print("    fastboot flash vendor_boot output/vendor_boot.img")
-        print("    fastboot flash super output/super.img")
+                print(f"  Flashable vendor_boot.img: {OUTPUT_DIR / 'vendor_boot.img'}")
+            print("\nFlashing Instructions for Galaxy Z Fold 3:")
+            print("  Option A (Samsung Odin - Recommended):")
+            print(f"    Flash {odin_tar.name} in the AP slot.")
+            print("    (Contains both super.img and patched vendor_boot.img for 1-click install!)")
+            print("  Option B (TWRP / Fastboot):")
+            print("    fastboot flash vendor_boot output/vendor_boot.img")
+            print("    fastboot flash super output/super.img")
+        else:
+            print("Packaging: Option 1 (Only flashable .img files - Default for testing)")
+            print(f"  Flashable super.img:       {OUTPUT_DIR / 'super.img'}")
+            if vendor_boot_img and vendor_boot_img.exists():
+                print(f"  Flashable vendor_boot.img: {OUTPUT_DIR / 'vendor_boot.img'}")
+            print("\nFlashing Instructions for Galaxy Z Fold 3:")
+            print("  TWRP / Fastboot:")
+            print("    fastboot flash vendor_boot output/vendor_boot.img")
+            print("    fastboot flash super output/super.img")
+            print("\n  To generate Odin TAR and Fastboot ZIP, run with: --package (or --format package)")
         print("=" * 62 + "\n")
 
 if __name__ == "__main__":
@@ -1898,17 +1953,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="NEVA Android 17 Porting Engine for Galaxy Z Fold 3")
     parser.add_argument("--clean", action="store_true", help="Clean workspace and start fresh from scratch")
     parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb"], help="Force specific step execution")
-    parser.add_argument("--format", choices=["img", "tar", "both"], default="img", help="Output format: img only, tar only, or both (default: img)")
-    parser.add_argument("--tar", action="store_true", help="Build Odin-flashable .tar archive in addition to images")
-    parser.add_argument("--no-tar", action="store_true", help="Alias for --format img")
+    parser.add_argument("--format", choices=["img", "package", "release", "tar", "both"], default="img", help="Packaging option: 'img' (Option 1: only flashable .img files, default for testing) or 'package' (Option 2: Odin TAR + Fastboot ZIP with versioned naming)")
+    parser.add_argument("--package", "--release", "--tar", dest="package", action="store_true", help="Packaging Option 2: Build Odin-flashable .tar and Fastboot/TWRP .zip archives")
+    parser.add_argument("--no-tar", "--img", dest="no_tar", action="store_true", help="Packaging Option 1: Only flashable .img files (default for testing)")
     parser.add_argument("--raw", action="store_true", help="Output raw (non-sparse) super.img instead of sparse")
 
     args = parser.parse_args()
-    if args.tar:
-        fmt = "both" if args.format == "img" else args.format
+    if args.package:
+        fmt = "package"
     elif args.no_tar:
         fmt = "img"
+    elif args.format in ["package", "release", "tar", "both"]:
+        fmt = "package"
     else:
-        fmt = args.format
+        fmt = "img"
     engine = PortEngine(clean=args.clean, force_step=args.step)
     engine.run(format_choice=fmt, sparse=not args.raw)
