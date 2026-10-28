@@ -1283,6 +1283,93 @@ class PortEngine:
             patched[eoff:eoff + len(epatch)] = epatch
         return bytes(patched)
 
+    def patch_semwifi_service(self, semwifi_jar):
+        """
+        Patch semwifi-service.jar to force single-AP fallback when dual-band is requested.
+        Fold 5 configures Dual-Band AP (2.4 GHz + 5 GHz concurrent) by default.
+        Fold 3 uses Wi-Fi HAL 1.4, which lacks createBridgedApIface (introduced in HIDL 1.5).
+        In SemSoftApConfiguration, when channels.size() == 2, Samsung only forced 2.4 GHz
+        fallback if isWifiEnabled() was true. When Wi-Fi is OFF, it kept dual-band, causing
+        SoftApManager to attempt bridged AP creation which fails and crashes the hotspot.
+        This patch ensures channels.size() == 2 ALWAYS falls back to single-band 2.4 GHz.
+        """
+        semwifi_jar = Path(semwifi_jar)
+        if not semwifi_jar.exists():
+            Logger.warn(f"  [!] {semwifi_jar} not found; skipping semwifi-service patch")
+            return False
+
+        apktool_jar = BASE_DIR / "bin" / "apktool.jar"
+        java_bin = shutil.which("java") or "/opt/homebrew/opt/openjdk/bin/java"
+
+        with zipfile.ZipFile(semwifi_jar, "r") as z:
+            dex_data = z.read("classes.dex")
+            if b"Fold 3 single-AP fallback" in dex_data:
+                Logger.info("  [-] semwifi-service.jar already contains Fold 3 SoftAP fallback patch. Skipping.")
+                return True
+
+        with tempfile.TemporaryDirectory(prefix="neva_semwifi_") as td:
+            tdp = Path(td).resolve()
+            decoded_dir = tdp / "semwifi"
+            cmd_d = [java_bin, "-jar", str(apktool_jar), "d", "-f", "-o", str(decoded_dir), str(semwifi_jar)]
+            res_d = subprocess.run(cmd_d, capture_output=True, text=True)
+            if res_d.returncode != 0:
+                Logger.warn(f"  [!] Failed to decompile semwifi-service.jar: {res_d.stderr}")
+                return False
+
+            smali_file = decoded_dir / "smali" / "com" / "samsung" / "android" / "server" / "wifi" / "ap" / "SemSoftApConfiguration.smali"
+            if not smali_file.exists():
+                Logger.warn(f"  [!] SemSoftApConfiguration.smali not found in {decoded_dir}")
+                return False
+
+            content = smali_file.read_text(encoding="utf-8")
+            idx = content.find("forcing to enable in 2.4GHz in dualap because of Wi-Fi ON")
+            if idx == -1:
+                Logger.warn("  [!] Target dualap fallback string not found in SemSoftApConfiguration.smali")
+                return False
+
+            start = content.rfind("const/4 v15, 0x2", 0, idx)
+            end = content.find("goto :goto_12", idx)
+            if start == -1 or end == -1:
+                Logger.warn("  [!] Target bytecode markers not found in SemSoftApConfiguration.smali")
+                return False
+            end += len("goto :goto_12\n")
+
+            repl = (
+                "const/4 v15, 0x2\n\n"
+                "    if-ne v12, v15, :cond_1e\n\n"
+                "    const-string v0, \"forcing to enable in 2.4GHz in dualap (Fold 3 single-AP fallback)\"\n\n"
+                "    invoke-static {v4, v0}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I\n\n"
+                "    new-instance v0, Lcom/samsung/android/server/wifi/ap/SemSoftApConfiguration$13;\n\n"
+                "    invoke-direct {v0, v1}, Lcom/samsung/android/server/wifi/ap/SemSoftApConfiguration$13;-><init>(Lcom/samsung/android/server/wifi/ap/SemSoftApConfiguration;)V\n\n"
+                "    goto :goto_12\n"
+            )
+            patched_content = content[:start] + repl + content[end:]
+            smali_file.write_text(patched_content, encoding="utf-8")
+
+            rebuilt_jar = tdp / "semwifi-rebuilt.jar"
+            cmd_b = [java_bin, "-jar", str(apktool_jar), "b", str(decoded_dir), "-o", str(rebuilt_jar)]
+            res_b = subprocess.run(cmd_b, capture_output=True, text=True)
+            if res_b.returncode != 0 or not rebuilt_jar.exists():
+                Logger.warn(f"  [!] Failed to recompile semwifi-service.jar: {res_b.stderr}")
+                return False
+
+            shutil.copy2(rebuilt_jar, semwifi_jar)
+
+            parent = semwifi_jar.parent
+            shutil.rmtree(parent / "arm", ignore_errors=True)
+            shutil.rmtree(parent / "arm64", ignore_errors=True)
+            for p in parent.glob("semwifi-service.*prof"):
+                p.unlink(missing_ok=True)
+            for p in parent.glob("semwifi-service.*art"):
+                p.unlink(missing_ok=True)
+            for p in parent.glob("semwifi-service.*oat"):
+                p.unlink(missing_ok=True)
+            for p in parent.glob("semwifi-service.*vdex"):
+                p.unlink(missing_ok=True)
+
+            Logger.success("  [-] Patched semwifi-service.jar with Fold 3 single-AP fallback")
+            return True
+
     def inject_xml_feature(self, filepath, tag, value):
         if not filepath.exists():
             return

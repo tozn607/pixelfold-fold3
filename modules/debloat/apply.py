@@ -67,6 +67,12 @@ def apply(context):
         q5q_rro.unlink()
         logger.info("  [-] Removed Fold 5 q5q RRO product overlay")
 
+    # Remove Fold 5 product SoftapOverlay so Fold 3 vendor SoftapOverlay takes precedence
+    q5q_softap = prod_root / "overlay/SoftapOverlay"
+    if q5q_softap.exists():
+        shutil.rmtree(q5q_softap, ignore_errors=True)
+        logger.info("  [-] Removed Fold 5 product SoftapOverlay (vendor SoftapOverlay will take precedence)")
+
     # Clean stale dexpreopt boot images, oat directories, and vdex files (UN1CA debloat parity)
     # Required whenever framework.jar or system components are modified
     logger.info("  [*] Purging stale dexpreopt boot caches and oat directories...")
