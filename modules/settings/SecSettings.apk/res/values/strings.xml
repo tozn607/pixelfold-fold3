@@ -60,7 +60,7 @@
     <string name="neva_vulkan_summary">This is unstable and might cause issues!</string>
     <string name="neva_vulkan_title">Enable Vulkan renderer</string>
     <string name="neva_ios_emoji_title">iOS Emojis</string>
-    <string name="neva_ios_emoji_summary">Use iOS emoji style system-wide</string>
+    <string name="neva_ios_emoji_summary">Use iOS 26 emojis system-wide</string>
     <string name="neva_ui_settings_summary">Customize refresh rate, emojis, and system sounds</string>
     <string name="neva_spoof_settings_summary">Manage keybox attestation, Play Integrity, and app hiding</string>
     <string name="neva_extra_settings_summary">Configure package installation, screenshot security, and app spoofing</string>

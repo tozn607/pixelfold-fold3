@@ -883,23 +883,24 @@ def patch_semwifi_hotspot_usage(semwifi_jar: Path, apktool_jar: Path, java_bin: 
 """
         content += read_sysfs_method
 
-        orig_mhs = """    invoke-interface {p0, v3}, Lcom/android/internal/net/IOemNetd;->getTotalDataUsage(Ljava/lang/String;)J
+        orig_method = """    invoke-interface {p0, v3}, Lcom/android/internal/net/IOemNetd;->getTotalDataUsage(Ljava/lang/String;)J
 
     move-result-wide v1"""
 
-        repl_mhs = """    invoke-interface {p0, v3}, Lcom/android/internal/net/IOemNetd;->getTotalDataUsage(Ljava/lang/String;)J
+        repl_method = """    invoke-interface {p0, v3}, Lcom/android/internal/net/IOemNetd;->getTotalDataUsage(Ljava/lang/String;)J
 
     move-result-wide v1
 
-    const-wide/16 v3, 0x0
-    cmp-long v0, v1, v3
-    if-gtz v0, :cond_mhs_ok
-    sget-object v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mSoftApInterface:Ljava/lang/String;
-    invoke-static {v0}, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->readSysfsUsage(Ljava/lang/String;)J
+    const-wide/16 v4, 0x0
+    cmp-long v3, v1, v4
+    if-gtz v3, :cond_mhs_ok
+    sget-object v3, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mSoftApInterface:Ljava/lang/String;
+    invoke-static {v3}, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->readSysfsUsage(Ljava/lang/String;)J
     move-result-wide v1
     :cond_mhs_ok"""
 
-        content = content.replace(orig_mhs, repl_mhs, 1)
+        content = content.replace('.method public final getWifiApDataUsageForOverAllMhs()J\n    .registers 5', '.method public final getWifiApDataUsageForOverAllMhs()J\n    .registers 7')
+        content = content.replace(orig_method, repl_method, 1)
 
         orig_catch = """    :catch_20
     move-exception p0
@@ -915,35 +916,14 @@ def patch_semwifi_hotspot_usage(semwifi_jar: Path, apktool_jar: Path, java_bin: 
 
     sget-object v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mSoftApInterface:Ljava/lang/String;
     invoke-static {v0}, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->readSysfsUsage(Ljava/lang/String;)J
-    move-result-wide v1
-    return-wide v1"""
+    move-result-wide v0
+    return-wide v0"""
 
         content = content.replace(orig_catch, repl_catch, 1)
-
-        orig_upsta = """:goto_2a3
-    iget-object v0, v1, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mGlobalDataUsageStats:Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;
-
-    iput-wide v6, v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;->mTotalDataBytes:J"""
-
-        repl_upsta = """:goto_2a3
-    iget-object v0, v1, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mGlobalDataUsageStats:Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;
-
-    iget-wide v3, v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;->mTotalDataBytes:J
-
-    iput-wide v6, v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;->mTotalDataBytes:J
-
-    cmp-long v0, v9, v10
-    if-nez v0, :cond_fb_done
-    cmp-long v0, v6, v3
-    if-lez v0, :cond_fb_done
-    sub-long v9, v6, v3
-    :cond_fb_done"""
-
-        content = content.replace(orig_upsta, repl_upsta, 1)
         ebpf_smali.write_text(content, encoding="utf-8")
 
         new_dex = tdp / "classes_new.dex"
-        cmd_a = [java_bin, "-cp", str(apktool_jar), "com.android.tools.smali.smali.Main", "a", str(smali_dir), "-o", str(new_dex)]
+        cmd_a = [java_bin, "-cp", str(apktool_jar), "com.android.tools.smali.smali.Main", "a", "-a", "34", str(smali_dir), "-o", str(new_dex)]
         if subprocess.run(cmd_a, capture_output=True).returncode != 0:
             logger.warn("Failed to assemble modified SemWifiApEbpf dex")
             return False
