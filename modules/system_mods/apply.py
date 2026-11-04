@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 
@@ -461,6 +462,38 @@ def apply_framework_mods(decoded_dir: Path, smali_hooks_dir: Path, logger) -> bo
         c = re.sub(r'\.method public whitelist getString\(Ljava/lang/String;\)Ljava/lang/String;.*?\n\.end method', new_get_string, c, flags=re.DOTALL)
         p.write_text(c, encoding="utf-8")
 
+    # 13. RefreshRateConfig & CoreRune Fold 3 adaptation (fixes 120Hz idle stuck)
+    for rrc in decoded_dir.glob("smali*/**/RefreshRateConfig*.smali"):
+        txt = rrc.read_text(encoding="utf-8")
+        orig_txt = txt
+        txt = txt.replace('"24,10,30,48,60,96,120"', '"60,48,96,120"')
+        txt = txt.replace('"24,30,48,60,96,120"', '"60,48,96,120"')
+        txt = re.sub(
+            r'const-string v3, "36"\s+const-string v4, "50"\s+invoke-direct \{v0, v3, v4, v1, v2\}, Lcom/samsung/android/hardware/display/RefreshRateConfig\$BrightnessThreshold;-><init>\(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;\)V\s+const-string v1, "3"',
+            'const-string v3, "84,91"\n\n    const-string v4, "200,2500"\n\n    invoke-direct {v0, v3, v4, v1, v2}, Lcom/samsung/android/hardware/display/RefreshRateConfig$BrightnessThreshold;-><init>(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V\n\n    const-string v1, "2"',
+            txt
+        )
+        if txt != orig_txt:
+            rrc.write_text(txt, encoding="utf-8")
+            logger.info(f"  [-] Patched RefreshRateConfig for Fold 3 VRR profile in {rrc.name}")
+
+    for cr in decoded_dir.glob("smali*/**/CoreRune.smali"):
+        txt = cr.read_text(encoding="utf-8")
+        orig_txt = txt
+        target_vrr = 'sput-boolean v4, Lcom/samsung/android/rune/CoreRune;->FW_RESOLUTION_VOTE_FOR_BLOCK_APP:Z\n\n    .line 994\n    const-string v0, "3"'
+        repl_vrr = 'sput-boolean v4, Lcom/samsung/android/rune/CoreRune;->FW_RESOLUTION_VOTE_FOR_BLOCK_APP:Z\n\n    .line 994\n    const-string v0, "2"'
+        if target_vrr in txt:
+            txt = txt.replace(target_vrr, repl_vrr)
+        else:
+            txt = re.sub(
+                r'(sput-boolean [a-z0-9]+, Lcom/samsung/android/rune/CoreRune;->FW_RESOLUTION_VOTE_FOR_BLOCK_APP:Z[\s\S]*?)const-string ([a-z0-9]+), "3"(\s+invoke-static \{\2\}, Ljava/lang/Integer;->parseInt)',
+                r'\1const-string \2, "2"\3',
+                txt
+            )
+        if txt != orig_txt:
+            cr.write_text(txt, encoding="utf-8")
+            logger.info("  [-] Patched CoreRune VRR policy from '3' to '2' (Seamless VRR for Fold 3)")
+
     return True
 
 
@@ -709,6 +742,227 @@ def apply_services_mods(decoded_dir: Path, logger) -> bool:
     return True
 
 
+def patch_semwifi_hotspot_usage(semwifi_jar: Path, apktool_jar: Path, java_bin: str, logger) -> bool:
+    if not semwifi_jar.exists():
+        return False
+    with zipfile.ZipFile(semwifi_jar, "r") as zin:
+        entries = {info.filename: zin.read(info.filename) for info in zin.infolist()}
+    if "classes.dex" not in entries:
+        return False
+    if b"readSysfsUsage" in entries["classes.dex"]:
+        logger.info("  [-] semwifi-service.jar already contains Hotspot sysfs fallback hook")
+        return True
+
+    with tempfile.TemporaryDirectory() as td:
+        tdp = Path(td).resolve()
+        dex_path = tdp / "classes.dex"
+        dex_path.write_bytes(entries["classes.dex"])
+        smali_dir = tdp / "smali"
+
+        cmd_d = [java_bin, "-cp", str(apktool_jar), "com.android.tools.smali.baksmali.Main", "d", str(dex_path), "-o", str(smali_dir)]
+        if subprocess.run(cmd_d, capture_output=True).returncode != 0:
+            logger.warn("Failed to baksmali semwifi-service.jar")
+            return False
+
+        ebpf_smali = smali_dir / "com" / "samsung" / "android" / "server" / "wifi" / "ap" / "datausage" / "SemWifiApEbpf.smali"
+        if not ebpf_smali.exists():
+            logger.warn("SemWifiApEbpf.smali not found in semwifi-service.jar")
+            return False
+
+        content = ebpf_smali.read_text(encoding="utf-8")
+        read_sysfs_method = """
+.method public static readSysfsUsage(Ljava/lang/String;)J
+    .registers 10
+
+    const-wide/16 v0, 0x0
+
+    if-eqz p0, :cond_b
+
+    invoke-virtual {p0}, Ljava/lang/String;->isEmpty()Z
+
+    move-result v2
+
+    if-eqz v2, :cond_d
+
+    :cond_b
+    const-string/jumbo p0, "swlan0"
+
+    :cond_d
+    const/4 v2, 0x0
+
+    :try_start_e
+    new-instance v3, Ljava/lang/StringBuilder;
+
+    const-string v4, "/sys/class/net/"
+
+    invoke-direct {v3, v4}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {v3, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-string v4, "/statistics/rx_bytes"
+
+    invoke-virtual {v3, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v3
+
+    new-array v4, v2, [Ljava/lang/String;
+
+    invoke-static {v3, v4}, Ljava/nio/file/Paths;->get(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;
+
+    move-result-object v3
+
+    invoke-static {v3}, Ljava/nio/file/Files;->readAllBytes(Ljava/nio/file/Path;)[B
+
+    move-result-object v3
+
+    new-instance v4, Ljava/lang/String;
+
+    invoke-direct {v4, v3}, Ljava/lang/String;-><init>([B)V
+
+    invoke-virtual {v4}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object v3
+
+    invoke-static {v3}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
+
+    move-result-wide v3
+    :try_end_38
+    .catchall {:try_start_e .. :try_end_38} :catchall_39
+
+    add-long/2addr v0, v3
+
+    :catchall_39
+    :try_start_39
+    new-instance v3, Ljava/lang/StringBuilder;
+
+    const-string v4, "/sys/class/net/"
+
+    invoke-direct {v3, v4}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {v3, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const-string p0, "/statistics/tx_bytes"
+
+    invoke-virtual {v3, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object p0
+
+    new-array v2, v2, [Ljava/lang/String;
+
+    invoke-static {p0, v2}, Ljava/nio/file/Paths;->get(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;
+
+    move-result-object p0
+
+    invoke-static {p0}, Ljava/nio/file/Files;->readAllBytes(Ljava/nio/file/Path;)[B
+
+    move-result-object p0
+
+    new-instance v2, Ljava/lang/String;
+
+    invoke-direct {v2, p0}, Ljava/lang/String;-><init>([B)V
+
+    invoke-virtual {v2}, Ljava/lang/String;->trim()Ljava/lang/String;
+
+    move-result-object p0
+
+    invoke-static {p0}, Ljava/lang/Long;->parseLong(Ljava/lang/String;)J
+
+    move-result-wide v2
+    :try_end_63
+    .catchall {:try_start_39 .. :try_end_63} :catchall_64
+
+    add-long/2addr v0, v2
+
+    :catchall_64
+    return-wide v0
+.end method
+"""
+        content += read_sysfs_method
+
+        orig_mhs = """    invoke-interface {p0, v3}, Lcom/android/internal/net/IOemNetd;->getTotalDataUsage(Ljava/lang/String;)J
+
+    move-result-wide v1"""
+
+        repl_mhs = """    invoke-interface {p0, v3}, Lcom/android/internal/net/IOemNetd;->getTotalDataUsage(Ljava/lang/String;)J
+
+    move-result-wide v1
+
+    const-wide/16 v3, 0x0
+    cmp-long v0, v1, v3
+    if-gtz v0, :cond_mhs_ok
+    sget-object v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mSoftApInterface:Ljava/lang/String;
+    invoke-static {v0}, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->readSysfsUsage(Ljava/lang/String;)J
+    move-result-wide v1
+    :cond_mhs_ok"""
+
+        content = content.replace(orig_mhs, repl_mhs, 1)
+
+        orig_catch = """    :catch_20
+    move-exception p0
+
+    invoke-virtual {p0}, Ljava/lang/Exception;->printStackTrace()V
+
+    return-wide v1"""
+
+        repl_catch = """    :catch_20
+    move-exception p0
+
+    invoke-virtual {p0}, Ljava/lang/Exception;->printStackTrace()V
+
+    sget-object v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mSoftApInterface:Ljava/lang/String;
+    invoke-static {v0}, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->readSysfsUsage(Ljava/lang/String;)J
+    move-result-wide v1
+    return-wide v1"""
+
+        content = content.replace(orig_catch, repl_catch, 1)
+
+        orig_upsta = """:goto_2a3
+    iget-object v0, v1, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mGlobalDataUsageStats:Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;
+
+    iput-wide v6, v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;->mTotalDataBytes:J"""
+
+        repl_upsta = """:goto_2a3
+    iget-object v0, v1, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf;->mGlobalDataUsageStats:Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;
+
+    iget-wide v3, v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;->mTotalDataBytes:J
+
+    iput-wide v6, v0, Lcom/samsung/android/server/wifi/ap/datausage/SemWifiApEbpf$GlobalDataUsageStats;->mTotalDataBytes:J
+
+    cmp-long v0, v9, v10
+    if-nez v0, :cond_fb_done
+    cmp-long v0, v6, v3
+    if-lez v0, :cond_fb_done
+    sub-long v9, v6, v3
+    :cond_fb_done"""
+
+        content = content.replace(orig_upsta, repl_upsta, 1)
+        ebpf_smali.write_text(content, encoding="utf-8")
+
+        new_dex = tdp / "classes_new.dex"
+        cmd_a = [java_bin, "-cp", str(apktool_jar), "com.android.tools.smali.smali.Main", "a", str(smali_dir), "-o", str(new_dex)]
+        if subprocess.run(cmd_a, capture_output=True).returncode != 0:
+            logger.warn("Failed to assemble modified SemWifiApEbpf dex")
+            return False
+
+        entries["classes.dex"] = new_dex.read_bytes()
+        tmp_jar = semwifi_jar.parent / "semwifi-service.jar.tmp"
+        with zipfile.ZipFile(tmp_jar, "w") as zout:
+            for k, v in entries.items():
+                zout.writestr(k, v)
+        shutil.move(tmp_jar, semwifi_jar)
+
+        oat_dir = semwifi_jar.parent / "oat"
+        if oat_dir.exists():
+            shutil.rmtree(oat_dir, ignore_errors=True)
+
+        logger.success("  [-] Patched Hotspot sysfs data usage fallback in semwifi-service.jar")
+        return True
+
+
 def apply(context):
     fs_dir = context["fs_dir"]
     base_dir = context["base_dir"]
@@ -732,14 +986,20 @@ def apply(context):
         logger.warn(f"framework.jar or services.jar missing in {fs_dir}")
         return False
 
+    semwifi_jar = fs_dir / "system" / "system" / "system" / "framework" / "semwifi-service.jar"
+    if not semwifi_jar.exists():
+        semwifi_jar = fs_dir / "system" / "system" / "framework" / "semwifi-service.jar"
+
     fw_bytes = framework_jar.read_bytes()
     svc_bytes = services_jar.read_bytes()
     fw_parent = framework_jar.parent
     if (b"Lio/nevaos/neva/FloatingFeatureHooks;->onGetInt" in fw_bytes and
+        b"60,48,96,120" in fw_bytes and
         b"neva_allow_downgrade" in svc_bytes and
         not (fw_parent / "arm64").exists() and
         not (fw_parent / "arm").exists()):
         logger.info("  [-] framework.jar and services.jar already contain valid NevaOS system hooks. Skipping re-patch.")
+        patch_semwifi_hotspot_usage(semwifi_jar, apktool_jar, java_bin, logger)
         return True
 
     with tempfile.TemporaryDirectory() as td:
@@ -808,5 +1068,7 @@ def apply(context):
         for p in services_jar.parent.glob("services.jar.*prof"):
             p.unlink()
         logger.success(f"services.jar patched successfully -> {services_jar.relative_to(fs_dir)}")
+
+    patch_semwifi_hotspot_usage(semwifi_jar, apktool_jar, java_bin, logger)
 
     return True

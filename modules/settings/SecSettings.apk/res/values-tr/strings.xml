@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Kurtarma moduna yeniden başlat</string>
     <string name="neva_menu_item_reboot_title">Yeniden başlat</string>
     <string name="neva_menu_reboot_title">Yeniden başlatma seçenekleri</string>
-    <string name="neva_native_blur_title">Gerçek zamanlı bulanıklık efektini etkinleştir</string>
     <string name="neva_pif_custom_title">PIF parametrelerini dosyadan içe aktar</string>
     <string name="neva_pif_summary">Google Play kontrollerini geçmek için cihazınızı taklit edin.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Перазагрузка ў Recovery</string>
     <string name="neva_menu_item_reboot_title">Перазагрузка</string>
     <string name="neva_menu_reboot_title">Опцыі перазагрузкі</string>
-    <string name="neva_native_blur_title">Уключыць эфект жывога блюру</string>
     <string name="neva_pif_custom_title">Імпартаваць прыстасаваныя ўласцівасці PIF з файла</string>
     <string name="neva_pif_summary">Падмяніць вашу прыладу для праходжання атэстацыі Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

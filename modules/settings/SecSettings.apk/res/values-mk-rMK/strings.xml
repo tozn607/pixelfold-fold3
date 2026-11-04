@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Рестартирај во Recovery</string>
     <string name="neva_menu_item_reboot_title">Рестартирај</string>
     <string name="neva_menu_reboot_title">Опции за рестартирање</string>
-    <string name="neva_native_blur_title">Овозможи ефект на замаглување во живо</string>
     <string name="neva_pif_custom_title">Увези прилагодени PIF својства од датотека</string>
     <string name="neva_pif_summary">Лажирај го твојот уред за да го помине атестот на Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

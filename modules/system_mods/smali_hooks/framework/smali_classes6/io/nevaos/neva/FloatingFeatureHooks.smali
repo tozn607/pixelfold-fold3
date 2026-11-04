@@ -72,46 +72,6 @@
 
     sput-object v2, Lio/nevaos/neva/FloatingFeatureHooks;->INTEGER_FEATURES:Ljava/util/HashMap;
 
-    const-string v3, "ro.board.platform"
-
-    invoke-static {v3}, Landroid/os/SemSystemProperties;->get(Ljava/lang/String;)Ljava/lang/String;
-
-    move-result-object v3
-
-    const-string v4, "mt"
-
-    invoke-virtual {v3, v4}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
-
-    move-result v3
-
-    const/4 v4, 0x0
-
-    if-nez v3, :cond_0
-
-    const-string v3, "persist.sys.neva.nativeblur"
-
-    const/4 v5, 0x1
-
-    invoke-static {v3, v5}, Landroid/os/SemSystemProperties;->getBoolean(Ljava/lang/String;Z)Z
-
-    move-result v3
-
-    if-eqz v3, :cond_0
-
-    goto :goto_0
-
-    :cond_0
-    move v5, v4
-
-    :goto_0
-    invoke-static {v5}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
-
-    move-result-object v3
-
-    const-string v5, "SEC_FLOATING_FEATURE_GRAPHICS_SUPPORT_3D_SURFACE_TRANSITION_FLAG"
-
-    invoke-virtual {v0, v5, v3}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
-
     const-string v0, "ro.boot.em.model"
 
     const-string v3, ""

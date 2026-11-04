@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Reiniciar em modo Recovery</string>
     <string name="neva_menu_item_reboot_title">Reiniciar</string>
     <string name="neva_menu_reboot_title">Opções de reinicialização</string>
-    <string name="neva_native_blur_title">Habilitar desfoque em tempo real</string>
     <string name="neva_pif_custom_title">Importar props PIF customizados de um arquivo</string>
     <string name="neva_pif_summary">Mascarar dispositivo para burlar certificação do Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

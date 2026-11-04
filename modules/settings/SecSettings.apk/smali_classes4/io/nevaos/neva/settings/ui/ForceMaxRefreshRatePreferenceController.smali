@@ -55,29 +55,29 @@
 .end method
 
 .method public constructor <init>(Landroid/content/Context;Ljava/lang/String;)V
-    .locals 0
+    .locals 2
 
     invoke-direct {p0, p1, p2}, Lcom/android/settings/core/TogglePreferenceController;-><init>(Landroid/content/Context;Ljava/lang/String;)V
 
-    new-instance p1, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController$1;
+    new-instance v0, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController$1;
 
     invoke-static {}, Lcom/android/settingslib/utils/ThreadUtils;->getUiThreadHandler()Landroid/os/Handler;
 
-    move-result-object p2
+    move-result-object v1
 
-    invoke-direct {p1, p0, p2}, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController$1;-><init>(Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController;Landroid/os/Handler;)V
+    invoke-direct {v0, p0, v1}, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController$1;-><init>(Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController;Landroid/os/Handler;)V
 
-    iput-object p1, p0, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController;->mContentObserver:Landroid/database/ContentObserver;
+    iput-object v0, p0, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController;->mContentObserver:Landroid/database/ContentObserver;
 
-    const/4 p1, 0x0
+    const/4 v0, 0x0
 
-    invoke-static {p1}, Lcom/samsung/android/settings/display/SecDisplayUtils;->getHighRefreshRateSeamlessType(I)I
+    invoke-static {p1, v0}, Lcom/samsung/android/settings/display/SecDisplayUtils;->getHighRefreshRateSeamlessType(Landroid/content/Context;I)I
 
-    move-result p1
+    move-result v0
 
-    iput p1, p0, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController;->mRefreshRateType:I
+    iput v0, p0, Lio/nevaos/neva/settings/ui/ForceMaxRefreshRatePreferenceController;->mRefreshRateType:I
 
-    invoke-static {}, Lcom/samsung/android/settings/display/SecDisplayUtils;->getHighRefreshRateMaxValue()I
+    invoke-static {p1}, Lcom/samsung/android/settings/display/SecDisplayUtils;->getHighRefreshRateMaxValue(Landroid/content/Context;)I
 
     move-result p1
 

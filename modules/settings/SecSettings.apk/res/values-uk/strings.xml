@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Перезавантажити у Recovery</string>
     <string name="neva_menu_item_reboot_title">Перезавантажити</string>
     <string name="neva_menu_reboot_title">Опції перезавантаження</string>
-    <string name="neva_native_blur_title">Увімкнути ефект живого розмиття</string>
     <string name="neva_pif_custom_title">Імпортувати власні властивості PIF із файлу</string>
     <string name="neva_pif_summary">Підробити ваш пристрій, щоб пройти сертифікацію Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

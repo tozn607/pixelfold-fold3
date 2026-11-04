@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">إعادة التشغيل إلى وضع الاسترداد</string>
     <string name="neva_menu_item_reboot_title">إعادة التشغيل</string>
     <string name="neva_menu_reboot_title">خيارات إعادة التشغيل</string>
-    <string name="neva_native_blur_title">تفعيل تأثير الضباب المباشر</string>
     <string name="neva_pif_custom_title">استيراد خصائص PIF من مِلَف مخصص</string>
     <string name="neva_pif_summary">تزييف جهازك لتجاوز مصادقة Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

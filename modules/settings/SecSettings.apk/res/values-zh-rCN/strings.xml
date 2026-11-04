@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">重启到Recovery</string>
     <string name="neva_menu_item_reboot_title">重启</string>
     <string name="neva_menu_reboot_title">重启选项</string>
-    <string name="neva_native_blur_title">启用实时模糊</string>
     <string name="neva_pif_custom_title">从文件导入自定义PIF props</string>
     <string name="neva_pif_summary">伪造您的设备以通过 Google Play 认证。</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

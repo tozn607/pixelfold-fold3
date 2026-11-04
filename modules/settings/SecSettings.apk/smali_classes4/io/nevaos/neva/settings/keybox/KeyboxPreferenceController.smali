@@ -221,7 +221,19 @@
     return-object p0
 
     :cond_1
-    const-string p0, ""
+    iget-object v0, p0, Lcom/android/settingslib/core/AbstractPreferenceController;->mContext:Landroid/content/Context;
+
+    const-string v1, "string"
+
+    const-string p0, "neva_keybox_summary"
+
+    invoke-static {v1, p0}, Lio/nevaos/neva/utils/Utils;->getResourceId(Ljava/lang/String;Ljava/lang/String;)I
+
+    move-result p0
+
+    invoke-virtual {v0, p0}, Landroid/content/Context;->getString(I)Ljava/lang/String;
+
+    move-result-object p0
 
     return-object p0
 .end method

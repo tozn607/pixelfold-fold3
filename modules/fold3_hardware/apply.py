@@ -180,6 +180,9 @@ def _dex_allow_sub_backlight(dex):
         0x1112,          # const/4 v1, 1   (:true)
         0x010F,          # return v1
     ]
+    muted_orig = [0x0738, 0x0021, 0x3732, 0x001F, 0x2812, 0x8732, 0x001C]
+    muted_repl = [0x2812, 0x8737, 0x0020, 0x0813, 0x0009, 0x8732, 0x001C]
+
     sites, already = 0, 0
     for header_off, _ in headers:
         for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/lights/LightsService$LightImpl;", "-$$Nest$misSystemLight"):
@@ -200,6 +203,24 @@ def _dex_allow_sub_backlight(dex):
                 sites += 1
             elif insns[4:4 + len(replacement)] == replacement:
                 already += 1
+
+        for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/lights/LightsService;", "setMutedState"):
+            if code_off + 16 > len(data):
+                continue
+            _, _, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
+            base = code_off + 16
+            if base + insns_size * 2 > len(data):
+                continue
+            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+            for i in range(len(insns) - len(muted_orig) + 1):
+                if insns[i:i + len(muted_orig)] == muted_orig:
+                    insns[i:i + len(muted_repl)] = muted_repl
+                    struct.pack_into(f"<{insns_size}H", data, base, *insns)
+                    sites += 1
+                    break
+                elif insns[i:i + len(muted_repl)] == muted_repl:
+                    already += 1
+                    break
     if not (sites or already):
         return bytes(dex), 0, False
     for header_off, file_size in headers:
@@ -233,7 +254,7 @@ def patch_services_sub_backlight(sys_root, logger):
             for info in infos:
                 zout.writestr(info, entries[info.filename])
         shutil.move(tmp_jar, services_jar)
-        logger.success("  [-] Exposed SUB_BACKLIGHT for Fold 3 cover display in services.jar")
+        logger.success("  [-] Exposed SUB_BACKLIGHT & prevented cover dimming in services.jar")
 
 
 def _dex_bypass_app_zygote(dex):
@@ -359,6 +380,27 @@ def patch_services_cover_display_metrics(sys_root, logger):
         logger.success("  [-] Fixed Fold 3 832px cover display scaling in services.jar")
 
 
+def patch_surfaceflinger_idle_refresh_rate(sys_root, logger):
+    for sf_path in [
+        sys_root / "system" / "bin" / "surfaceflinger",
+        sys_root / "bin" / "surfaceflinger",
+    ]:
+        if not sf_path.exists():
+            continue
+        with open(sf_path, "rb") as f:
+            data = bytearray(f.read())
+        target = b"24,10,30,48,60,96,120\x00"
+        replacement = b"60,48,96,120\x00".ljust(len(target), b"\x00")
+        if target in data:
+            data = data.replace(target, replacement)
+            with open(sf_path, "wb") as f:
+                f.write(data)
+            logger.success("  [-] Patched surfaceflinger idle refresh rate table for Fold 3 (60,48,96,120)")
+        elif replacement in data:
+            logger.info("  [-] surfaceflinger idle refresh rate table already patched")
+        break
+
+
 def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     vendor_prop = vendor_root / "build.prop"
     patch_file_content(vendor_prop, r'^ro\.product\.vendor\.device=.*$', 'ro.product.vendor.device=q5q')
@@ -411,6 +453,7 @@ def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     patch_file_content(vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416')
     patch_services_cover_display_metrics(sys_root, logger)
     patch_services_app_zygote_bypass(sys_root, logger)
+    patch_surfaceflinger_idle_refresh_rate(sys_root, logger)
 
 
 def apply(context):

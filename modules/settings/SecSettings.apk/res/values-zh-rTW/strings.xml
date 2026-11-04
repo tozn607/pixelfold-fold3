@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">重新啟動到 Recovery</string>
     <string name="neva_menu_item_reboot_title">重新啟動</string>
     <string name="neva_menu_reboot_title">重新啟動選項</string>
-    <string name="neva_native_blur_title">啟用即時模糊效果</string>
     <string name="neva_pif_custom_title">從檔案匯入自訂 PIF 屬性</string>
     <string name="neva_pif_summary">透過偽造裝置資訊以通過 Google Play 認證。</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

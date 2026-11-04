@@ -23,7 +23,6 @@
     <string name="neva_keybox_status_valid">Keybox válida</string>
     <string name="neva_keybox_toast_error">Ocorreu um erro.</string>
     <string name="neva_max_refresh_rate_title">Forçar taxa de atualização máxima</string>
-    <string name="neva_native_blur_title">Ativar desfoque em tempo real</string>
     <string name="neva_pif_toast_checking">A verificar atualizações…</string>
     <string name="neva_pif_toast_error">Ocorreu um erro.</string>
     <string name="neva_pif_toast_error_custom">Ficheiro inválido.</string>

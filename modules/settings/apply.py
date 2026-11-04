@@ -157,6 +157,15 @@ def apply(context):
             dev_ctrl_smali.write_text(content, encoding="utf-8")
             logger.info(f"  [-] Configured DeviceNamePreferenceController default device_name: {device_name}")
 
+        # Patch SecDisplayUtils refresh rate tables for Fold 3 (60,48,96,120)
+        for s_file in sec_out.glob("smali*/**/SecDisplayUtils*.smali"):
+            s_text = s_file.read_text(encoding="utf-8")
+            if "24,10,30,48,60,96,120" in s_text or "24,30,48,60,96,120" in s_text:
+                s_text = s_text.replace("24,10,30,48,60,96,120", "60,48,96,120")
+                s_text = s_text.replace("24,30,48,60,96,120", "60,48,96,120")
+                s_file.write_text(s_text, encoding="utf-8")
+                logger.info(f"  [-] Patched refresh rate table in {s_file.name} to Fold 3 rates (60,48,96,120)")
+
         # 4. Copy drawables, layout, and xml
         logger.info("  [*] Merging layouts, drawables, and XML preferences...")
         for res_type in ["drawable", "drawable-nodpi", "layout", "xml"]:

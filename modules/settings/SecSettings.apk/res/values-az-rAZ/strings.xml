@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Bərpa rejimində yenidən başladın</string>
     <string name="neva_menu_item_reboot_title">Yenidən başlat</string>
     <string name="neva_menu_reboot_title">Yenidən başlatma seçimləri</string>
-    <string name="neva_native_blur_title">Canlı blur effektini aktivləşdir</string>
     <string name="neva_pif_custom_title">Fayldan xüsusi PIF xassələrini idxal et</string>
     <string name="neva_pif_summary">Cihazınızı Google Play attestasiyasından keçmək üçün saxtalaşdırın.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

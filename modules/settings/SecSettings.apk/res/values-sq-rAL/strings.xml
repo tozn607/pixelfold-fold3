@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Rinis në Recovery</string>
     <string name="neva_menu_item_reboot_title">Rinis</string>
     <string name="neva_menu_reboot_title">Opsionet e rinisjes</string>
-    <string name="neva_native_blur_title">Aktivizo efektin e turbullimit në kohë reale</string>
     <string name="neva_pif_custom_title">Importo vetitë PIF të personalizuara nga skedari</string>
     <string name="neva_pif_summary">Falsifikoni pajisjen tuaj për të kaluar verifikimin e Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

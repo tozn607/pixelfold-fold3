@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Neustart zum Recovery-Modus</string>
     <string name="neva_menu_item_reboot_title">Neustart</string>
     <string name="neva_menu_reboot_title">Neustart-Optionen</string>
-    <string name="neva_native_blur_title">Live-Blur-Effekt aktivieren</string>
     <string name="neva_pif_custom_title">PIF-Props aus Datei importieren</string>
     <string name="neva_pif_summary">Das Gerät spoofen, um die Google-Play-Attestierung zu bestehen.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

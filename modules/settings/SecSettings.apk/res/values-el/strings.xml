@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Επανεκκίνηση σε Recovery</string>
     <string name="neva_menu_item_reboot_title">Επανεκκίνηση</string>
     <string name="neva_menu_reboot_title">Επιλογές επανεκκίνησης</string>
-    <string name="neva_native_blur_title">Ενεργοποίηση ζωντανού εφέ θόλωσης</string>
     <string name="neva_pif_custom_title">Εισαγωγή προσαρμοσμένων PIF props από αρχείο</string>
     <string name="neva_pif_summary">Πλαστογράφηση της συσκευής για επιτυχή έλεγχο Google Play Integrity.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

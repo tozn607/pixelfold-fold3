@@ -431,6 +431,27 @@ def apply(context):
         patch_bpfloader_stubs(bpfloader_bin, logger)
         logger.success("  [-] Installed Neva eBPF loader binary to /system/bin/bpfloader")
 
+    # Install neva_netstatsd binary to /system/bin/neva_netstatsd
+    netstatsd_bin = sys_root / "system/bin/neva_netstatsd"
+    src_netstatsd = bin_dir / "neva_netstatsd"
+    if src_netstatsd.exists():
+        shutil.copy2(src_netstatsd, netstatsd_bin)
+        netstatsd_bin.chmod(0o755)
+        netstatsd_rc = sys_root / "system/etc/init/neva_netstatsd.rc"
+        netstatsd_rc.parent.mkdir(parents=True, exist_ok=True)
+        netstatsd_rc.write_text(
+            "service neva_netstatsd /system/bin/neva_netstatsd\n"
+            "    class late_start\n"
+            "    user root\n"
+            "    group root system net_admin\n"
+            "    disabled\n"
+            "    seclabel u:r:init:s0\n\n"
+            "on property:bpf.progs_loaded=1\n"
+            "    start neva_netstatsd\n",
+            encoding="utf-8"
+        )
+        logger.success("  [-] Installed Neva netstats feeder daemon to /system/bin/neva_netstatsd")
+
     # Inject standalone tethering libraries into system/lib64
     tethering_dir = bin_dir / "tethering_libs"
     if tethering_dir.exists():
@@ -1104,6 +1125,34 @@ def apply(context):
                 standalone_preload.chmod(0o644)
 
         logger.success("  [-] Bundled LibrePods APK, permissions & allowed-system-preload entries")
+
+    # Restore Samsung ClockPackage app (restored from userdata / debloat)
+    clock_apk_src = base_dir / "assets" / "ClockPackage.apk"
+    if clock_apk_src.exists():
+        clock_app_dir = sys_root / "system" / "app" / "ClockPackage"
+        clock_app_dir.mkdir(parents=True, exist_ok=True)
+        clock_apk_dst = clock_app_dir / "ClockPackage.apk"
+        shutil.copy2(clock_apk_src, clock_apk_dst)
+        clock_apk_dst.chmod(0o644)
+
+        for sdir in [sys_root / "system/etc/sysconfig", prod_root / "etc/sysconfig"]:
+            if sdir.exists():
+                preload_xml = sdir / "allowed-system-preload-apps.xml"
+                if preload_xml.exists():
+                    ptext = preload_xml.read_text(encoding="utf-8", errors="ignore")
+                    if 'package="com.sec.android.app.clockpackage"' not in ptext:
+                        ptext = ptext.replace("</config>", "    <allowed-system-preload package=\"com.sec.android.app.clockpackage\"/>\n</config>")
+                        preload_xml.write_text(ptext, encoding="utf-8")
+                standalone_preload = sdir / "allowed-system-preload-clockpackage.xml"
+                standalone_preload.write_text(
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    '<config>\n'
+                    '    <allowed-system-preload package="com.sec.android.app.clockpackage" />\n'
+                    '</config>\n',
+                    encoding="utf-8"
+                )
+                standalone_preload.chmod(0o644)
+        logger.success("  [-] Restored Samsung ClockPackage to /system/app/ClockPackage & added allowed-system-preload")
 
     # =========================================================================
     # 12. Floating Feature & CSC Feature Injection

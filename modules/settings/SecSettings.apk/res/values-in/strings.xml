@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Mulai ulang ke Recovery</string>
     <string name="neva_menu_item_reboot_title">Mulai ulang</string>
     <string name="neva_menu_reboot_title">Opsi mulai ulang</string>
-    <string name="neva_native_blur_title">Aktifkan efek live blur</string>
     <string name="neva_pif_custom_title">Impor properti PIF khusus dari berkas</string>
     <string name="neva_pif_summary">Memalsukan perangkat Anda untuk lolos atestasi Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Reporniți în modul Recovery</string>
     <string name="neva_menu_item_reboot_title">Reporniți</string>
     <string name="neva_menu_reboot_title">Opțiuni de repornire</string>
-    <string name="neva_native_blur_title">Activare efect de estompare în timp real</string>
     <string name="neva_pif_custom_title">Importați proprietăți PIF din fișier</string>
     <string name="neva_pif_summary">Ascundeți dispozitivul dvs. pentru a trece verificarea Google Play.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

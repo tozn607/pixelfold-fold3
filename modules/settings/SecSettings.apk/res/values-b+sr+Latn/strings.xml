@@ -36,7 +36,6 @@
     <string name="neva_menu_item_reboot_recovery_title">Ponovo pokreni u Recovery</string>
     <string name="neva_menu_item_reboot_title">Ponovo pokreni</string>
     <string name="neva_menu_reboot_title">Opcije za ponovno pokretanje</string>
-    <string name="neva_native_blur_title">Omogućite efekat zamućenja uživo</string>
     <string name="neva_pif_custom_title">Uvezi prilagođena PIF svojstva iz datoteke</string>
     <string name="neva_pif_summary">Lažirajte svoj uređaj da biste prošli Google Play atestaciju.</string>
     <string name="neva_pif_title">Play Integrity Fix</string>

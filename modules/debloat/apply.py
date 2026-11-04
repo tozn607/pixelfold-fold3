@@ -40,6 +40,8 @@ def apply(context):
                 matched.extend(glob.glob(cg))
             for m in set(matched):
                 m_path = Path(m)
+                if "ClockPackage" in m_path.name or "clockpackage" in m_path.name.lower():
+                    continue
                 if m_path.exists() or m_path.is_symlink():
                     if m_path.is_dir() and not m_path.is_symlink():
                         shutil.rmtree(m_path, ignore_errors=True)
