@@ -447,6 +447,8 @@ def apply(context):
             "    disabled\n"
             "    seclabel u:r:init:s0\n\n"
             "on property:bpf.progs_loaded=1\n"
+            "    start neva_netstatsd\n\n"
+            "on property:sys.boot_completed=1\n"
             "    start neva_netstatsd\n",
             encoding="utf-8"
         )

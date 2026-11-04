@@ -380,27 +380,6 @@ def patch_services_cover_display_metrics(sys_root, logger):
         logger.success("  [-] Fixed Fold 3 832px cover display scaling in services.jar")
 
 
-def patch_surfaceflinger_idle_refresh_rate(sys_root, logger):
-    for sf_path in [
-        sys_root / "system" / "bin" / "surfaceflinger",
-        sys_root / "bin" / "surfaceflinger",
-    ]:
-        if not sf_path.exists():
-            continue
-        with open(sf_path, "rb") as f:
-            data = bytearray(f.read())
-        target = b"24,10,30,48,60,96,120\x00"
-        replacement = b"60,48,96,120\x00".ljust(len(target), b"\x00")
-        if target in data:
-            data = data.replace(target, replacement)
-            with open(sf_path, "wb") as f:
-                f.write(data)
-            logger.success("  [-] Patched surfaceflinger idle refresh rate table for Fold 3 (60,48,96,120)")
-        elif replacement in data:
-            logger.info("  [-] surfaceflinger idle refresh rate table already patched")
-        break
-
-
 def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     vendor_prop = vendor_root / "build.prop"
     patch_file_content(vendor_prop, r'^ro\.product\.vendor\.device=.*$', 'ro.product.vendor.device=q5q')
@@ -453,7 +432,6 @@ def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     patch_file_content(vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416')
     patch_services_cover_display_metrics(sys_root, logger)
     patch_services_app_zygote_bypass(sys_root, logger)
-    patch_surfaceflinger_idle_refresh_rate(sys_root, logger)
 
 
 def apply(context):
