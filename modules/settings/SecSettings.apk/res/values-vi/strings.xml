@@ -47,6 +47,8 @@
     <string name="neva_pif_toast_updated">Cập nhật thành công.</string>
     <string name="neva_pif_update_title">Cập nhật Play Integrity Fix</string>
     <string name="neva_rom_version_title">Phiên bản ROM</string>
+    <string name="neva_maintainer_title">Người duy trì NevaOS</string>
+    <string name="neva_build_type_title">Loại bản dựng NevaOS</string>
     <string name="neva_secure_ss_title">Cho phép chụp ảnh màn hình mọi ứng dụng</string>
     <string name="neva_settings_title">Cài đặt NevaOS</string>
     <string name="neva_ss_detection_title">Vô hiệu hóa phát hiện chụp màn hình</string>
@@ -55,4 +57,24 @@
     <string name="neva_updates_title">Cập nhật NevaOS</string>
     <string name="neva_vulkan_summary">Không ổn định và có thể gây ra vấn đề!</string>
     <string name="neva_vulkan_title">Bật trình kết xuất Vulkan</string>
+    <string name="neva_ios_emoji_title">Biểu tượng cảm xúc iOS</string>
+    <string name="neva_ios_emoji_summary">Sử dụng Emoji iOS 26 trên toàn hệ thống</string>
+    <string name="neva_ui_settings_summary">Tùy chỉnh tần số quét, Emoji và âm thanh hệ thống</string>
+    <string name="neva_spoof_settings_summary">Quản lý chứng thực keybox, Play Integrity và ẩn ứng dụng</string>
+    <string name="neva_extra_settings_summary">Tùy chỉnh bảo mật, ảnh chụp màn hình và giả lập thiết bị</string>
+    <string name="neva_max_refresh_rate_summary">Khóa tần số quét màn hình ở mức cao nhất được hỗ trợ</string>
+    <string name="neva_boot_sound_summary">Phát âm thanh khi khởi động và tắt nguồn</string>
+    <string name="neva_keybox_summary">Chọn ứng dụng để giả chứng thực keybox phần cứng</string>
+    <string name="neva_keybox_load_summary">Nhập tệp keybox.xml từ bộ nhớ</string>
+    <string name="neva_keybox_clear_summary">Xóa keybox tùy chỉnh đã nhập và quay về mặc định</string>
+    <string name="neva_pif_update_summary">Tải về và áp dụng Play Integrity fingerprint mới nhất</string>
+    <string name="neva_pif_custom_summary">Nhập cấu hình pif.json từ bộ nhớ</string>
+    <string name="neva_hide_dev_summary">Ẩn tùy chọn nhà phát triển và trạng thái ADB khỏi ứng dụng đã chọn</string>
+    <string name="neva_allow_downgrade_summary">Cho phép cài đặt phiên bản cũ đè lên phiên bản mới hơn</string>
+    <string name="neva_allow_sdkbypass_summary">Bỏ qua giới hạn target SDK tối thiểu khi cài ứng dụng cũ</string>
+    <string name="neva_asks_summary">Vô hiệu hóa tính năng xác minh gói ASKS của Samsung khi cài đặt</string>
+    <string name="neva_secure_ss_summary">Cho phép chụp ảnh màn hình và quay màn hình trong mọi ứng dụng</string>
+    <string name="neva_ss_detection_summary">Ngăn ứng dụng phát hiện khi chụp ảnh màn hình</string>
+    <string name="neva_gphotos_summary">Giả lập Pixel XL cho Google Photos để sao lưu không giới hạn</string>
+    <string name="neva_games_spoof_summary">Giả lập thiết bị flagship để mở khóa FPS tối đa trong trò chơi</string>
 </resources>
