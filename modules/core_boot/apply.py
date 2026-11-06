@@ -431,29 +431,6 @@ def apply(context):
         patch_bpfloader_stubs(bpfloader_bin, logger)
         logger.success("  [-] Installed Neva eBPF loader binary to /system/bin/bpfloader")
 
-    # Install neva_netstatsd binary to /system/bin/neva_netstatsd
-    netstatsd_bin = sys_root / "system/bin/neva_netstatsd"
-    src_netstatsd = bin_dir / "neva_netstatsd"
-    if src_netstatsd.exists():
-        shutil.copy2(src_netstatsd, netstatsd_bin)
-        netstatsd_bin.chmod(0o755)
-        netstatsd_rc = sys_root / "system/etc/init/neva_netstatsd.rc"
-        netstatsd_rc.parent.mkdir(parents=True, exist_ok=True)
-        netstatsd_rc.write_text(
-            "service neva_netstatsd /system/bin/neva_netstatsd\n"
-            "    class late_start\n"
-            "    user root\n"
-            "    group root system net_admin\n"
-            "    disabled\n"
-            "    seclabel u:r:init:s0\n\n"
-            "on property:bpf.progs_loaded=1\n"
-            "    start neva_netstatsd\n\n"
-            "on property:sys.boot_completed=1\n"
-            "    start neva_netstatsd\n",
-            encoding="utf-8"
-        )
-        logger.success("  [-] Installed Neva netstats feeder daemon to /system/bin/neva_netstatsd")
-
     # Inject standalone tethering libraries into system/lib64
     tethering_dir = bin_dir / "tethering_libs"
     if tethering_dir.exists():
