@@ -63,6 +63,20 @@ def apply(context):
             qcc_rc.unlink(missing_ok=True)
             logger.info(f"  [-] Removed incompatible Qualcomm service init script: {qcc_rc.name}")
 
+    # Disable incompatible Qualcomm loc_sys_service from Snapdragon 8 Gen 2 / donor system_ext
+    # Fold 3 (SM8350) uses HIDL GNSS (android.hardware.gnss@2.1-service-qti), not AIDL ILocAidlGnss
+    for loc_target in [
+        sys_root / "system_ext/etc/init/loc_sys_service.rc",
+        fs_dir / "system_ext/system_ext/etc/init/loc_sys_service.rc",
+        fs_dir / "system_ext/etc/init/loc_sys_service.rc",
+        sys_root / "system_ext/bin/loc_sys_service",
+        fs_dir / "system_ext/system_ext/bin/loc_sys_service",
+        fs_dir / "system_ext/bin/loc_sys_service",
+    ]:
+        if loc_target.exists():
+            loc_target.unlink(missing_ok=True)
+            logger.info(f"  [-] Removed incompatible Qualcomm GNSS service target: {loc_target.name}")
+
     # Debloat Fold 5 Qualcomm QCC app to stop 15s ANR loop and debuggerd dump storm
     for qcc_app in [
         sys_root / "system_ext/app/QCC",
