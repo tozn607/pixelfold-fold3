@@ -382,11 +382,53 @@ def apply(context):
                 f.write(blc_data)
             logger.success("  [-] Patched bootstrap/libc.so ApplyAttrs to ignore close_range(CLOSE_RANGE_CLOEXEC) failure on Linux 5.4")
 
-    # Relax mremap in media.c2 seccomp policy to prevent SIGSYS
+    # Relax mremap and expand seccomp policy in media.c2 to prevent SIGSYS/SIGABRT
     c2_pol = vendor_root / "etc/seccomp_policy/samsung.software.media.c2-base-policy"
     if c2_pol.exists():
         patch_file_content(c2_pol, r'mremap:\s*arg3\s*==\s*3', 'mremap: 1')
         logger.success("  [-] Patched samsung.software.media.c2-base-policy: allowed mremap")
+
+    # Patch Qualcomm hardware Codec2 seccomp policy to include crash_dump/Bionic debuggerd syscalls
+    qti_c2_pol = vendor_root / "etc/seccomp_policy/codec2.vendor.base-arm.policy"
+    if qti_c2_pol.exists():
+        qti_pol_text = qti_c2_pol.read_text(encoding="utf-8")
+        if "# Allow all debuggerd and bionic syscalls" not in qti_pol_text:
+            extra_syscalls = """
+# Allow all debuggerd and bionic syscalls
+mremap: 1
+mmap2: 1
+mprotect: 1
+prctl: 1
+futex: 1
+ioctl: 1
+setsockopt: 1
+getppid: 1
+uname: 1
+sendmsg: 1
+recvmsg: 1
+socket: 1
+connect: 1
+fcntl64: 1
+fstat64: 1
+getrandom: 1
+process_vm_readv: 1
+sysinfo: 1
+ppoll: 1
+pipe2: 1
+readlinkat: 1
+faccessat: 1
+dup3: 1
+tgkill: 1
+rt_sigprocmask: 1
+rt_sigaction: 1
+rt_tgsigqueueinfo: 1
+"""
+            qti_pol_text = re.sub(r'mremap:\s*arg3\s*==\s*3\s*\|\|\s*arg3\s*==\s*MREMAP_MAYMOVE', 'mremap: 1', qti_pol_text)
+            qti_pol_text = re.sub(r'mprotect:\s*arg2\s*in\s*~PROT_EXEC\s*\|\|\s*arg2\s*in\s*~PROT_WRITE', 'mprotect: 1', qti_pol_text)
+            qti_pol_text = re.sub(r'mmap2:\s*arg2\s*in\s*~PROT_EXEC\s*\|\|\s*arg2\s*in\s*~PROT_WRITE', 'mmap2: 1', qti_pol_text)
+            qti_pol_text += extra_syscalls
+            qti_c2_pol.write_text(qti_pol_text, encoding="utf-8")
+            logger.success("  [-] Patched codec2.vendor.base-arm.policy: allowed debuggerd/bionic syscalls")
 
     # Patch netd.rc
     netd_rc = sys_root / "system/etc/init/netd.rc"

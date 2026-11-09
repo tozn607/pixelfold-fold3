@@ -63,6 +63,17 @@ def apply(context):
             qcc_rc.unlink(missing_ok=True)
             logger.info(f"  [-] Removed incompatible Qualcomm service init script: {qcc_rc.name}")
 
+    # Debloat Fold 5 Qualcomm QCC app to stop 15s ANR loop and debuggerd dump storm
+    for qcc_app in [
+        sys_root / "system_ext/app/QCC",
+        fs_dir / "system_ext/system_ext/app/QCC",
+        sys_root / "system_ext/priv-app/QCC",
+        fs_dir / "system_ext/system_ext/priv-app/QCC",
+    ]:
+        if qcc_app.exists():
+            shutil.rmtree(qcc_app, ignore_errors=True)
+            logger.info(f"  [-] Removed incompatible Fold 5 QCC app: {qcc_app}")
+
     # Remove Fold 5 RRO overlay so Fold 3 RRO overlay takes precedence
     q5q_rro = prod_root / "overlay/framework-res__q5qxxx__auto_generated_rro_product.apk"
     if q5q_rro.exists():
