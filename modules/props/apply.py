@@ -61,6 +61,12 @@ def apply(context):
             patch_file_content(pf, r'^ro\.debuggable=.*$', 'ro.debuggable=1')
             patch_file_content(pf, r'^(ro\.build\.display\.id=[^\r\n]*?)\s*\|\s*NevaOS(.*)$', r'\1\2')
 
+            # Only inject ro.neva.* and system build.prop tweaks into system, system_ext, and product
+            # Vendor and odm run under vendor_init which is denied setting build_prop
+            if any(p in pf.parts for p in ("vendor", "odm")):
+                logger.info(f"  [-] Skipped injecting system ROM metadata into vendor/odm prop file: {pf.relative_to(fs_dir)}")
+                continue
+
             with open(pf, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
 

@@ -768,8 +768,33 @@ rt_tgsigqueueinfo: 1
             )
             logger.success("  [-] Added SELinux BPF rules and permissive domains for dnsmasq and network_stack")
 
+        extra_svc_rules = (
+            "\n(typepermissive su)\n"
+            "(allow domain default_android_service (service_manager (find)))\n"
+            "(allow domain default_android_hwservice (hwservice_manager (find)))\n"
+            "(allow domain ctl_start_prop (property_service (set)))\n"
+        )
+        if "(allow domain default_android_service" not in cil_content:
+            cil_content = cil_content.rstrip("\n") + extra_svc_rules
+            logger.success("  [-] Injected default service find rules and permissive su into plat_sepolicy.cil")
+
         with open(plat_cil, "w", encoding="utf-8") as f:
             f.write(cil_content)
+
+    # Allow shared_relro to find edm_proxy_service in system_ext_sepolicy.cil
+    for se_cand in [
+        sys_root / "system_ext/etc/selinux/system_ext_sepolicy.cil",
+        fs_dir / "system_ext/system_ext/etc/selinux/system_ext_sepolicy.cil",
+        fs_dir / "system_ext/etc/selinux/system_ext_sepolicy.cil",
+    ]:
+        if se_cand.exists():
+            with open(se_cand, "r", encoding="utf-8", errors="ignore") as f:
+                se_content = f.read()
+            if "(allow shared_relro edm_proxy_service" not in se_content:
+                se_content = se_content.rstrip("\n") + "\n(allow shared_relro edm_proxy_service (service_manager (find)))\n"
+                with open(se_cand, "w", encoding="utf-8") as f:
+                    f.write(se_content)
+                logger.success(f"  [-] Allowed shared_relro to find edm_proxy_service in {se_cand.name}")
 
     # Resolve duplicate context definitions between Android 17 and Android 15 vendor
     for plat_fc in [
