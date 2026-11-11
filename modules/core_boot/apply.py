@@ -47,6 +47,30 @@ def elf_build_id(data):
     return None
 
 
+def elf_vma_to_offset(data, vma):
+    """Translate ELF virtual address (VMA) to physical file offset."""
+    if len(data) < 0x30 or data[:4] != b"\x7fELF":
+        return None
+    ei_class = data[4]
+    is_64 = (ei_class == 2)
+    try:
+        phoff = struct.unpack_from("<Q" if is_64 else "<I", data, 32 if is_64 else 28)[0]
+        phentsize = struct.unpack_from("<H", data, 54 if is_64 else 42)[0]
+        phnum = struct.unpack_from("<H", data, 56 if is_64 else 44)[0]
+        for i in range(phnum):
+            off = phoff + i * phentsize
+            if is_64:
+                p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from("<IIQQQQQQ", data, off)
+            else:
+                p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align = struct.unpack_from("<IIIIIIII", data, off)
+            if p_type == 1:  # PT_LOAD
+                if p_vaddr <= vma < p_vaddr + p_filesz:
+                    return p_offset + (vma - p_vaddr)
+    except Exception:
+        return None
+    return None
+
+
 BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
 BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
 
@@ -261,26 +285,56 @@ def apply(context):
                 so_bytes[pos:pos+4] = b"\x01\x00\x00\x14"
                 logger.success(f"  [-] Patched {meminfo_path.name} to bypass netbpf anti-tamper abort check")
 
-            # Patch ReadProcessGpuUsageKb and ReadGpuTotalUsageKb to safely return 0 on Linux 5.4 kernel
-            if "lib64" in str(meminfo_path):
-                try:
-                    nm_out = subprocess.check_output(["nm", "-gD", str(meminfo_path)], text=True)
-                    syms = {}
-                    for line in nm_out.splitlines():
-                        parts = line.split()
-                        if len(parts) >= 3:
-                            syms[parts[2]] = int(parts[0], 16)
+            # Patch ReadPerProcessGpuMem, ReadProcessGpuUsageKb, and ReadGpuTotalUsageKb to safely return 0 on Linux 5.4 kernel
+            try:
+                nm_out = subprocess.check_output(["nm", "-gD", str(meminfo_path)], text=True)
+                syms = {}
+                for line in nm_out.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        syms[parts[2]] = int(parts[0], 16)
+                if "lib64" in str(meminfo_path):
+                    # ReadPerProcessGpuMem(out): mov w0, #0; ret
+                    vma_per = syms.get("_ZN7android7meminfo20ReadPerProcessGpuMemEPNSt3__113unordered_mapIjmNS1_4hashIjEENS1_8equal_toIjEENS1_9allocatorINS1_4pairIKjmEEEEEE")
+                    if vma_per:
+                        off_per = elf_vma_to_offset(so_bytes, vma_per)
+                        if off_per and off_per + 8 <= len(so_bytes):
+                            so_bytes[off_per:off_per+8] = bytes.fromhex("00008052c0035fd6")
                     # ReadProcessGpuUsageKb(pid, gpu_id, out): cbz x2, +8; str xzr, [x2]; mov x0, #0; ret
-                    off_proc = syms.get("_ZN7android7meminfo21ReadProcessGpuUsageKbEjjPm")
-                    if off_proc and off_proc + 16 <= len(so_bytes):
-                        so_bytes[off_proc:off_proc+16] = bytes.fromhex("420000b45f0000f9000080d2c0035fd6")
+                    vma_proc = syms.get("_ZN7android7meminfo21ReadProcessGpuUsageKbEjjPm")
+                    if vma_proc:
+                        off_proc = elf_vma_to_offset(so_bytes, vma_proc)
+                        if off_proc and off_proc + 16 <= len(so_bytes):
+                            so_bytes[off_proc:off_proc+16] = bytes.fromhex("420000b45f0000f9000080d2c0035fd6")
                     # ReadGpuTotalUsageKb(out): cbz x0, +8; str xzr, [x0]; mov x0, #0; ret
-                    off_tot = syms.get("_ZN7android7meminfo19ReadGpuTotalUsageKbEPm")
-                    if off_tot and off_tot + 16 <= len(so_bytes):
-                        so_bytes[off_tot:off_tot+16] = bytes.fromhex("400000b41f0000f9000080d2c0035fd6")
-                    logger.success(f"  [-] Patched {meminfo_path.name} GPU BPF usage functions to prevent system_server native abort")
-                except Exception as e:
-                    logger.warn(f"  [!] Failed to patch {meminfo_path.name} GPU functions: {e}")
+                    vma_tot = syms.get("_ZN7android7meminfo19ReadGpuTotalUsageKbEPm")
+                    if vma_tot:
+                        off_tot = elf_vma_to_offset(so_bytes, vma_tot)
+                        if off_tot and off_tot + 16 <= len(so_bytes):
+                            so_bytes[off_tot:off_tot+16] = bytes.fromhex("400000b41f0000f9000080d2c0035fd6")
+                else:
+                    # 32-bit ARM Thumb-2
+                    # ReadPerProcessGpuMem(out): movs r0, #0; bx lr
+                    vma_per = syms.get("_ZN7android7meminfo20ReadPerProcessGpuMemEPNSt3__113unordered_mapIjyNS1_4hashIjEENS1_8equal_toIjEENS1_9allocatorINS1_4pairIKjyEEEEEE")
+                    if vma_per:
+                        off_per = elf_vma_to_offset(so_bytes, vma_per)
+                        if off_per and off_per + 4 <= len(so_bytes):
+                            so_bytes[off_per:off_per+4] = bytes.fromhex("00207047")
+                    # ReadProcessGpuUsageKb(pid, gpu_id, out): cbz r2, +4; movs r3, #0; str r3, [r2]; str r3, [r2, #4]; movs r0, #0; bx lr
+                    vma_proc = syms.get("_ZN7android7meminfo21ReadProcessGpuUsageKbEjjPy")
+                    if vma_proc:
+                        off_proc = elf_vma_to_offset(so_bytes, vma_proc)
+                        if off_proc and off_proc + 12 <= len(so_bytes):
+                            so_bytes[off_proc:off_proc+12] = bytes.fromhex("12b100231360536000207047")
+                    # ReadGpuTotalUsageKb(out): cbz r0, +4; movs r3, #0; str r3, [r0]; str r3, [r0, #4]; movs r0, #0; bx lr
+                    vma_tot = syms.get("_ZN7android7meminfo19ReadGpuTotalUsageKbEPy")
+                    if vma_tot:
+                        off_tot = elf_vma_to_offset(so_bytes, vma_tot)
+                        if off_tot and off_tot + 12 <= len(so_bytes):
+                            so_bytes[off_tot:off_tot+12] = bytes.fromhex("10b100230360436000207047")
+                logger.success(f"  [-] Patched {meminfo_path.name} GPU BPF usage functions to prevent system_server native abort")
+            except Exception as e:
+                logger.warn(f"  [!] Failed to patch {meminfo_path.name} GPU functions: {e}")
 
             with open(meminfo_path, "wb") as f:
                 f.write(so_bytes)
