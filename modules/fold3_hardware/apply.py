@@ -416,9 +416,11 @@ def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     icon_rc.parent.mkdir(parents=True, exist_ok=True)
     icon_rc.write_text(
         "on boot\n"
-        "    setprop ril.product_code SM-F946BZKDXXV\n\n"
+        "    setprop ril.product_code SM-F946BZKDXXV\n"
+        "    setprop wlan.wfd.hdcp disable\n\n"
         "on property:sys.boot_completed=1\n"
-        "    setprop ril.product_code SM-F946BZKDXXV\n",
+        "    setprop ril.product_code SM-F946BZKDXXV\n"
+        "    setprop wlan.wfd.hdcp disable\n",
         encoding="utf-8"
     )
 
@@ -432,6 +434,56 @@ def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
     patch_file_content(vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416')
     patch_services_cover_display_metrics(sys_root, logger)
     patch_services_app_zygote_bypass(sys_root, logger)
+
+
+def patch_framework_remote_display_safeguard(sys_root, logger):
+    framework_jar = sys_root / "system" / "framework" / "framework.jar"
+    if not framework_jar.exists():
+        framework_jar = sys_root / "framework" / "framework.jar"
+    if not framework_jar.exists():
+        return
+
+    with zipfile.ZipFile(framework_jar, "r") as zin:
+        infos = zin.infolist()
+        entries = {info.filename: zin.read(info.filename) for info in infos}
+
+    changed = False
+    for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
+        dex = bytearray(entries[name])
+        headers = _dex_container_headers(dex)
+        sites = 0
+        already = 0
+        for h_off, h_sz in headers:
+            for m_idx, code_off in _dex_find_code_items(dex, h_off, "Landroid/media/RemoteDisplay;", "startListening"):
+                base = code_off + 16
+                unit = struct.unpack_from("<H", dex, base + 24)[0]
+                if (unit & 0xff) == 0x38:
+                    offset = struct.unpack_from("<H", dex, base + 26)[0]
+                    if offset == 0x000a:
+                        struct.pack_into("<HH", dex, base + 24, 0x0000, 0x0000)
+                        sites += 1
+                elif unit == 0x0000 and struct.unpack_from("<H", dex, base + 26)[0] == 0x0000:
+                    already += 1
+
+        if sites:
+            for h_off, file_size in headers:
+                end = h_off + file_size
+                dex[h_off + 12:h_off + 32] = hashlib.sha1(bytes(dex[h_off + 32:end])).digest()
+                struct.pack_into("<I", dex, h_off + 8, zlib.adler32(bytes(dex[h_off + 12:end])) & 0xFFFFFFFF)
+            entries[name] = bytes(dex)
+            changed = True
+            logger.success(f"  [-] Patched RemoteDisplay.startListening in {name} ({sites} site{'s' if sites != 1 else ''}) to safeguard system_server from soft reboot")
+            break
+        elif already:
+            logger.info(f"  [-] RemoteDisplay.startListening already safeguarded in {name}")
+            break
+
+    if changed:
+        tmp_jar = framework_jar.parent / "framework.jar.tmp"
+        with zipfile.ZipFile(tmp_jar, "w") as zout:
+            for info in infos:
+                zout.writestr(info, entries[info.filename])
+        shutil.move(tmp_jar, framework_jar)
 
 
 def apply(context):
@@ -649,5 +701,8 @@ def apply(context):
                     logger.success(f"  [-] Successfully patched {wfd_so.name} for Smart View & Wireless DeX")
             except Exception as e:
                 logger.warn(f"Failed to patch {wfd_so}: {e}")
+
+    # 9. Safeguard framework RemoteDisplay against soft reboot on listener connection failure
+    patch_framework_remote_display_safeguard(sys_root, logger)
 
     return True
