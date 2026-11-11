@@ -2232,94 +2232,101 @@ exit 0
         update_bin.chmod(0o755)
         return meta_dir
 
-    def stage_package(self, super_img, vendor_boot_img=None, format_choice="img"):
+    def stage_package(self, super_img, vendor_boot_img=None, format_choice="zip"):
         """
         Packaging options:
-        1. Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)
-        2. Odin-flashable .tar (for Samsung Odin AP flash), and ZIP of flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot).
-           Format: nevaos-devicecodename-buildtype-version-builddate-filetype
-           Example: nevaos-q2q-beta-1.0-20261027-ODIN.tar and nevaos-q2q-beta-1.0-20261027-ZIP.zip
+        1. TWRP 1-Click Flashable ZIP (Default - for testing)
+        2. Odin TAR & TWRP 1-Click Flashable ZIP (Full release)
+        3. Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot)
         """
-        if format_choice in ["package", "release", "tar", "both"]:
-            Logger.header("STAGE 8: GENERATE ODIN TAR & FASTBOOT/TWRP ZIP ARCHIVES (OPTION 2)")
+        build_tar = format_choice in ["package", "release", "tar", "both"]
+        build_zip = format_choice in ["zip", "package", "release", "tar", "both"]
+
+        if build_tar or build_zip:
             release_prefix = self.get_release_name()
-            odin_tar = OUTPUT_DIR / f"{release_prefix}-ODIN.tar"
-            zip_file = OUTPUT_DIR / f"{release_prefix}-ZIP.zip"
+            odin_tar = OUTPUT_DIR / f"{release_prefix}-ODIN.tar" if build_tar else None
+            zip_file = OUTPUT_DIR / f"{release_prefix}-ZIP.zip" if build_zip else None
 
             tar_files = ["super.img"]
             if (vendor_boot_img and vendor_boot_img.exists()) or (OUTPUT_DIR / "vendor_boot.img").exists():
                 tar_files.append("vendor_boot.img")
-                Logger.info("Including patched vendor_boot.img in Odin TAR (enables EROFS & disables AVB)...")
 
             # 1. Build Odin-flashable TAR (with LZ4-compressed .img.lz4 entries)
-            lz4_files = []
-            try:
-                for img_name in tar_files:
-                    src_img = OUTPUT_DIR / img_name
-                    lz4_img = OUTPUT_DIR / f"{img_name}.lz4"
-                    Logger.info(f"Compressing {img_name} -> {lz4_img.name} for Odin (lz4 -B6 --content-size)...")
-                    subprocess.run(
-                        [str(LZ4_BIN), "-B6", "--content-size", "-f", str(src_img), str(lz4_img)],
-                        check=True,
-                    )
-                    lz4_files.append(lz4_img)
+            if build_tar:
+                Logger.header("STAGE 8: GENERATE ODIN TAR ARCHIVE")
+                if (vendor_boot_img and vendor_boot_img.exists()) or (OUTPUT_DIR / "vendor_boot.img").exists():
+                    Logger.info("Including patched vendor_boot.img in Odin TAR (enables EROFS & disables AVB)...")
+                lz4_files = []
+                try:
+                    for img_name in tar_files:
+                        src_img = OUTPUT_DIR / img_name
+                        lz4_img = OUTPUT_DIR / f"{img_name}.lz4"
+                        Logger.info(f"Compressing {img_name} -> {lz4_img.name} for Odin (lz4 -B6 --content-size)...")
+                        subprocess.run(
+                            [str(LZ4_BIN), "-B6", "--content-size", "-f", str(src_img), str(lz4_img)],
+                            check=True,
+                        )
+                        lz4_files.append(lz4_img)
 
-                Logger.info(f"Creating Odin flashable archive: {odin_tar.name}...")
-                odin_tar.unlink(missing_ok=True)
-                with tarfile.open(odin_tar, "w", format=tarfile.GNU_FORMAT) as tf:
+                    Logger.info(f"Creating Odin flashable archive: {odin_tar.name}...")
+                    odin_tar.unlink(missing_ok=True)
+                    with tarfile.open(odin_tar, "w", format=tarfile.GNU_FORMAT) as tf:
+                        for lz4_img in lz4_files:
+                            tf.add(lz4_img, arcname=lz4_img.name)
+                finally:
                     for lz4_img in lz4_files:
-                        tf.add(lz4_img, arcname=lz4_img.name)
-            finally:
-                for lz4_img in lz4_files:
-                    lz4_img.unlink(missing_ok=True)
+                        lz4_img.unlink(missing_ok=True)
 
-            Logger.success(f"Odin flashable TAR created: {odin_tar} ({odin_tar.stat().st_size / (1024**3):.2f} GB)")
+                Logger.success(f"Odin flashable TAR created: {odin_tar} ({odin_tar.stat().st_size / (1024**3):.2f} GB)")
 
             # 2. Build ZIP of flashable .img files (with TWRP 1-click installer)
-            Logger.info(f"Creating Fastboot/TWRP ZIP archive: {zip_file.name}...")
-            zip_files = list(tar_files)
-            vb_disabled = OUTPUT_DIR / "vbmeta_disabled.img"
-            if vb_disabled.exists():
-                zip_files.append("vbmeta_disabled.img")
+            if build_zip:
+                Logger.header("STAGE 8: GENERATE TWRP 1-CLICK FLASHABLE ZIP ARCHIVE")
+                Logger.info(f"Creating Fastboot/TWRP ZIP archive: {zip_file.name}...")
+                zip_files = list(tar_files)
+                vb_disabled = OUTPUT_DIR / "vbmeta_disabled.img"
+                if vb_disabled.exists():
+                    zip_files.append("vbmeta_disabled.img")
 
-            # Prepare META-INF installer structure
-            meta_inf_tmp = WORK_DIR / "twrp_meta"
-            if meta_inf_tmp.exists():
-                shutil.rmtree(meta_inf_tmp, ignore_errors=True)
-            self.build_twrp_meta_inf(meta_inf_tmp)
+                # Prepare META-INF installer structure
+                meta_inf_tmp = WORK_DIR / "twrp_meta"
+                if meta_inf_tmp.exists():
+                    shutil.rmtree(meta_inf_tmp, ignore_errors=True)
+                self.build_twrp_meta_inf(meta_inf_tmp)
 
-            out_meta_inf = OUTPUT_DIR / "META-INF"
-            if out_meta_inf.exists():
-                shutil.rmtree(out_meta_inf, ignore_errors=True)
-            shutil.copytree(meta_inf_tmp / "META-INF", out_meta_inf)
+                out_meta_inf = OUTPUT_DIR / "META-INF"
+                if out_meta_inf.exists():
+                    shutil.rmtree(out_meta_inf, ignore_errors=True)
+                shutil.copytree(meta_inf_tmp / "META-INF", out_meta_inf)
 
-            try:
-                sevenzip_bin = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
-                if sevenzip_bin:
-                    zip_file.unlink(missing_ok=True)
-                    cmd_7z = [str(sevenzip_bin), "a", "-tzip", "-mx=1", str(zip_file)] + zip_files + ["META-INF"]
-                    subprocess.run(cmd_7z, cwd=str(OUTPUT_DIR), check=True, stdout=subprocess.DEVNULL)
-                else:
-                    import zipfile
-                    with zipfile.ZipFile(zip_file, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
-                        for fn in zip_files:
-                            fp = OUTPUT_DIR / fn
-                            if fp.exists():
-                                zf.write(fp, arcname=fn)
-                        for root, _, files in os.walk(out_meta_inf):
-                            for f in files:
-                                fpath = Path(root) / f
-                                rel_name = fpath.relative_to(OUTPUT_DIR)
-                                zf.write(fpath, arcname=str(rel_name))
-            finally:
-                shutil.rmtree(out_meta_inf, ignore_errors=True)
-                shutil.rmtree(meta_inf_tmp, ignore_errors=True)
+                try:
+                    sevenzip_bin = shutil.which("7z") or shutil.which("7za") or shutil.which("7zz")
+                    if sevenzip_bin:
+                        zip_file.unlink(missing_ok=True)
+                        cmd_7z = [str(sevenzip_bin), "a", "-tzip", "-mx=1", str(zip_file)] + zip_files + ["META-INF"]
+                        subprocess.run(cmd_7z, cwd=str(OUTPUT_DIR), check=True, stdout=subprocess.DEVNULL)
+                    else:
+                        import zipfile
+                        with zipfile.ZipFile(zip_file, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+                            for fn in zip_files:
+                                fp = OUTPUT_DIR / fn
+                                if fp.exists():
+                                    zf.write(fp, arcname=fn)
+                            for root, _, files in os.walk(out_meta_inf):
+                                for f in files:
+                                    fpath = Path(root) / f
+                                    rel_name = fpath.relative_to(OUTPUT_DIR)
+                                    zf.write(fpath, arcname=str(rel_name))
+                finally:
+                    shutil.rmtree(out_meta_inf, ignore_errors=True)
+                    shutil.rmtree(meta_inf_tmp, ignore_errors=True)
 
-            Logger.success(f"Fastboot/TWRP ZIP created: {zip_file} ({zip_file.stat().st_size / (1024**3):.2f} GB)")
+                Logger.success(f"Fastboot/TWRP ZIP created: {zip_file} ({zip_file.stat().st_size / (1024**3):.2f} GB)")
+
             return odin_tar, zip_file
 
-        Logger.header("STAGE 8: PACKAGING (OPTION 1: STANDALONE IMAGES ONLY)")
-        Logger.info("Option 1 active: Retaining flashable .img files in output/ (no tar/zip packaging)")
+        Logger.header("STAGE 8: PACKAGING (OPTION 3: STANDALONE IMAGES ONLY)")
+        Logger.info("Option 3 active: Retaining flashable .img files in output/ (no tar/zip packaging)")
         return None, None
 
     def run(self, format_choice="img", sparse=True):
@@ -2367,8 +2374,21 @@ exit 0
             print("  Option C (Fastboot):")
             print("    fastboot flash vendor_boot output/vendor_boot.img")
             print("    fastboot flash super output/super.img")
+        elif zip_file:
+            print("Packaging: Option 1 (TWRP 1-Click Flashable ZIP - Default for testing)")
+            print(f"  Fastboot/TWRP ZIP:         {zip_file}")
+            print(f"  Flashable super.img:       {OUTPUT_DIR / 'super.img'}")
+            if vendor_boot_img and vendor_boot_img.exists():
+                print(f"  Flashable vendor_boot.img: {OUTPUT_DIR / 'vendor_boot.img'}")
+            print("\nFlashing Instructions for Galaxy Z Fold 3:")
+            print("  TWRP Recovery (1-Click Flashable):")
+            print(f"    Flash {zip_file.name} directly in TWRP (or: adb sideload {zip_file.name})")
+            print("    (Automatically flashes vendor_boot, vbmeta, and streams super without temp space!)")
+            print("  Fastboot:")
+            print("    fastboot flash vendor_boot output/vendor_boot.img")
+            print("    fastboot flash super output/super.img")
         else:
-            print("Packaging: Option 1 (Only flashable .img files - Default for testing)")
+            print("Packaging: Option 3 (Only flashable .img files)")
             print(f"  Flashable super.img:       {OUTPUT_DIR / 'super.img'}")
             if vendor_boot_img and vendor_boot_img.exists():
                 print(f"  Flashable vendor_boot.img: {OUTPUT_DIR / 'vendor_boot.img'}")
@@ -2376,7 +2396,8 @@ exit 0
             print("  TWRP / Fastboot:")
             print("    fastboot flash vendor_boot output/vendor_boot.img")
             print("    fastboot flash super output/super.img")
-            print("\n  To generate Odin TAR and Fastboot ZIP, run with: --package (or --format package)")
+            print("\n  To generate 1-Click TWRP ZIP, run with: --zip (or default ./neva.sh option 1)")
+            print("  To generate Odin TAR and Fastboot ZIP, run with: --package (or --format package)")
         print("=" * 62 + "\n")
 
 if __name__ == "__main__":
@@ -2384,19 +2405,23 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="NEVA Android 17 Porting Engine for Galaxy Z Fold 3")
     parser.add_argument("--clean", action="store_true", help="Clean workspace and start fresh from scratch")
     parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb", "package"], help="Force specific step execution")
-    parser.add_argument("--format", choices=["img", "package", "release", "tar", "both"], default="img", help="Packaging option: 'img' (Option 1: only flashable .img files, default for testing) or 'package' (Option 2: Odin TAR + Fastboot ZIP with versioned naming)")
+    parser.add_argument("--format", choices=["zip", "package", "release", "tar", "both", "img"], default="zip", help="Packaging option: 'zip' (Option 1: TWRP flashable zip, default for testing), 'package' (Option 2: Odin TAR + TWRP ZIP), or 'img' (Option 3: only raw/sparse .img files)")
+    parser.add_argument("--zip", action="store_true", help="Packaging Option 1: Build TWRP/Fastboot 1-Click Flashable .zip archive (Default - for testing)")
     parser.add_argument("--package", "--release", "--tar", dest="package", action="store_true", help="Packaging Option 2: Build Odin-flashable .tar and Fastboot/TWRP .zip archives")
-    parser.add_argument("--no-tar", "--img", dest="no_tar", action="store_true", help="Packaging Option 1: Only flashable .img files (default for testing)")
+    parser.add_argument("--no-tar", dest="no_tar", action="store_true", help="Build TWRP flashable zip without Odin TAR")
+    parser.add_argument("--img", dest="only_img", action="store_true", help="Packaging Option 3: Only flashable .img files")
     parser.add_argument("--raw", action="store_true", help="Output raw (non-sparse) super.img instead of sparse")
 
     args = parser.parse_args()
     if args.package or args.step == "package":
         fmt = "package"
-    elif args.no_tar:
+    elif args.only_img or args.format == "img":
         fmt = "img"
+    elif args.zip or args.no_tar or args.format == "zip":
+        fmt = "zip"
     elif args.format in ["package", "release", "tar", "both"]:
         fmt = "package"
     else:
-        fmt = "img"
+        fmt = "zip"
     engine = PortEngine(clean=args.clean, force_step=args.step)
     engine.run(format_choice=fmt, sparse=not args.raw)

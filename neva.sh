@@ -100,10 +100,11 @@ show_help() {
     echo "  --resume          Resume where previous run left off (default behavior)"
     echo "  --clean           Wipe intermediate workspace and restart from scratch"
     echo "  --status          Show current build & checkpoint status"
-    echo "  --format <FMT>    Packaging format: 'img' (default) or 'package'"
-    echo "  --img, --no-tar   Option 1: Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)"
+    echo "  --format <FMT>    Packaging format: 'zip' (default), 'package', or 'img'"
+    echo "  --zip             Option 1: TWRP 1-Click Flashable ZIP archive (Default - for testing)"
     echo "  --package, --tar  Option 2: Odin TAR and TWRP/Fastboot 1-Click Flashable ZIP archive"
     echo "  --release         Alias for --package (Option 2)"
+    echo "  --img             Option 3: Only flashable .img files (Manual flashing via Fastboot/TWRP)"
     echo "  --step <STAGE>    Force execution of a specific stage"
     echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb | package)"
     echo "  --raw             Generate raw unsparse super.img (default is sparse)"
@@ -138,7 +139,12 @@ while [[ $# -gt 0 ]]; do
             FORMAT_SELECTED="$2"
             shift 2
             ;;
-        --img|--no-tar)
+        --zip|--no-tar)
+            ARGS+=("--format" "zip")
+            FORMAT_SELECTED="zip"
+            shift
+            ;;
+        --img)
             ARGS+=("--format" "img")
             FORMAT_SELECTED="img"
             shift
@@ -260,15 +266,19 @@ with open(info_file, 'w', encoding='utf-8') as f:
 
     echo ""
     echo "Select output packaging format:"
-    echo "  1) Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)"
+    echo "  1) TWRP 1-Click Flashable ZIP (Default - for testing)"
     echo "  2) Odin TAR & TWRP/Fastboot 1-Click Flashable ZIP (for Samsung Odin AP flash & TWRP recovery releases)"
-    read -rp "Enter choice [1-2, default=1]: " fmt_choice
+    echo "  3) Only flashable .img files (Manual flashing via Fastboot/TWRP)"
+    read -rp "Enter choice [1-3, default=1]: " fmt_choice
     case "$fmt_choice" in
         2)
             ARGS+=("--format" "package")
             ;;
-        *)
+        3)
             ARGS+=("--format" "img")
+            ;;
+        *)
+            ARGS+=("--format" "zip")
             ;;
     esac
 fi
