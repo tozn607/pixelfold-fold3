@@ -1173,9 +1173,11 @@ class PortEngine:
             "# so SCPM/DeviceImageManager requests the SM-F946B image.\n"
             "on boot\n"
             "    setprop ril.product_code SM-F946BZKDXXV\n"
+            "    setprop wlan.wfd.hdcp disable\n"
             "\n"
             "on property:sys.boot_completed=1\n"
-            "    setprop ril.product_code SM-F946BZKDXXV\n",
+            "    setprop ril.product_code SM-F946BZKDXXV\n"
+            "    setprop wlan.wfd.hdcp disable\n",
             # NOTE: do NOT add "on property:ril.product_code=*" here.
             # setprop() notifies the property service even when the new value
             # equals the old one, so that trigger would re-fire on its own
