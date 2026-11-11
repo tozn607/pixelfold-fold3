@@ -46,8 +46,38 @@ check_dependencies() {
     fi
 }
 
+auto_update_build_date() {
+    local today
+    today="$(date +"%Y%m%d")"
+    python3 -c "
+import json
+from pathlib import Path
+info_path = Path('${SCRIPT_DIR}/neva_info.json')
+if info_path.exists():
+    try:
+        with open(info_path, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+    except Exception:
+        d = {}
+    if d.get('build_date') != '${today}':
+        d['build_date'] = '${today}'
+        d.pop('rom_codename', None)
+        with open(info_path, 'w', encoding='utf-8') as f:
+            json.dump(d, f, indent=2)
+            f.write('\n')
+" 2>/dev/null || true
+}
+
 show_status() {
-    echo -e "\n[*] Checkpoint Status:"
+    if [ -f "${SCRIPT_DIR}/neva_info.json" ]; then
+        python3 -c "
+import json
+with open('${SCRIPT_DIR}/neva_info.json') as f:
+    d = json.load(f)
+print(f'\n[*] ROM Target: NevaOS v{d.get(\"rom_version\", \"?\")} ({d.get(\"build_type\", \"?\")}) | Build Date: {d.get(\"build_date\", \"?\")}')
+" 2>/dev/null || true
+    fi
+    echo -e "[*] Checkpoint Status:"
     if [ -f "${SCRIPT_DIR}/.neva_checkpoint.json" ]; then
         python3 -c "
 import json
@@ -84,6 +114,7 @@ show_help() {
 # Main Execution
 show_banner
 check_dependencies
+auto_update_build_date
 
 ARGS=()
 FORMAT_SELECTED=""
@@ -149,6 +180,71 @@ if [ ${#ARGS[@]} -eq 0 ] && [ -t 0 ]; then
     case "$action_choice" in
         2)
             ARGS+=("--clean")
+            current_info=$(python3 -c "
+import json
+from pathlib import Path
+info_file = Path('${SCRIPT_DIR}/neva_info.json')
+b_type = 'Stable'
+r_ver = '1.0'
+if info_file.exists():
+    try:
+        with open(info_file, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+            b_type = d.get('build_type', 'Stable')
+            r_ver = d.get('rom_version', '1.0')
+    except Exception:
+        pass
+print(f'{b_type}|{r_ver}')
+" 2>/dev/null || echo "Stable|1.0")
+
+            current_build_type="${current_info%%|*}"
+            current_rom_ver="${current_info##*|}"
+
+            echo ""
+            echo "Configure build details for Clean Rebuild:"
+            
+            cur_type_lower=$(echo "$current_build_type" | tr '[:upper:]' '[:lower:]')
+            default_bt_choice=1
+            if [ "$cur_type_lower" = "beta" ]; then
+                default_bt_choice=2
+            fi
+
+            echo "Select build type (current: ${current_build_type}):"
+            echo "  1) Stable"
+            echo "  2) Beta"
+            read -rp "Enter choice [1-2, default=${default_bt_choice}]: " bt_choice
+            [ -z "$bt_choice" ] && bt_choice="$default_bt_choice"
+            if [ "$bt_choice" = "2" ]; then
+                selected_build_type="Beta"
+            else
+                selected_build_type="Stable"
+            fi
+
+            echo ""
+            read -rp "Enter ROM version (current: ${current_rom_ver}) [default: ${current_rom_ver}]: " ver_choice
+            [ -z "$ver_choice" ] && ver_choice="$current_rom_ver"
+
+            today_str="$(date +"%Y%m%d")"
+            python3 -c "
+import json
+from pathlib import Path
+info_file = Path('${SCRIPT_DIR}/neva_info.json')
+data = {}
+if info_file.exists():
+    try:
+        with open(info_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+data['build_type'] = '${selected_build_type}'
+data['rom_version'] = '${ver_choice}'
+data['build_date'] = '${today_str}'
+data.pop('rom_codename', None)
+with open(info_file, 'w', encoding='utf-8') as f:
+    json.dump(data, f, indent=2)
+    f.write('\n')
+" 2>/dev/null || true
+            echo "[+] Build configured: NevaOS v${ver_choice} (${selected_build_type}, ${today_str})"
             ;;
         3)
             show_status

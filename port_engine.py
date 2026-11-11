@@ -178,7 +178,7 @@ class PortEngine:
                 shutil.rmtree(OUTPUT_DIR, ignore_errors=True)
             self.update_build_date()
         else:
-            self.ensure_build_date()
+            self.update_build_date()
 
         # Ensure required directories exist
         WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -187,7 +187,7 @@ class PortEngine:
     def update_build_date(self):
         """
         Generates/updates build date in neva_info.json in format of YYYYMMDD
-        every new clean run of the tool.
+        automatically on each script run.
         """
         import datetime
         today_str = datetime.datetime.now().strftime("%Y%m%d")
@@ -199,28 +199,19 @@ class PortEngine:
                     info = json.load(f)
             except Exception:
                 info = {}
-        info["build_date"] = today_str
-        info.pop("rom_codename", None)
-        try:
-            with open(neva_info_path, "w", encoding="utf-8") as f:
-                json.dump(info, f, indent=2)
-                f.write("\n")
-            Logger.info(f"Generated build date: {today_str} in neva_info.json")
-        except Exception as e:
-            Logger.warn(f"Failed to update build_date in neva_info.json: {e}")
+        if info.get("build_date") != today_str or "rom_codename" in info:
+            info["build_date"] = today_str
+            info.pop("rom_codename", None)
+            try:
+                with open(neva_info_path, "w", encoding="utf-8") as f:
+                    json.dump(info, f, indent=2)
+                    f.write("\n")
+                Logger.info(f"Updated build date: {today_str} in neva_info.json")
+            except Exception as e:
+                Logger.warn(f"Failed to update build_date in neva_info.json: {e}")
 
     def ensure_build_date(self):
-        neva_info_path = BASE_DIR / "neva_info.json"
-        if neva_info_path.exists():
-            try:
-                with open(neva_info_path, "r", encoding="utf-8") as f:
-                    info = json.load(f)
-                if "build_date" not in info or "rom_codename" in info:
-                    self.update_build_date()
-            except Exception:
-                self.update_build_date()
-        else:
-            self.update_build_date()
+        self.update_build_date()
 
     def load_config(self):
         if not CONFIG_FILE.exists():
