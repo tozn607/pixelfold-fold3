@@ -1250,23 +1250,20 @@ rt_tgsigqueueinfo: 1
         logger.success("  [-] Bundled LibrePods APK, permissions & allowed-system-preload entries")
 
     # =========================================================================
-    # 11b. Install One UI 9 Core Utilities & Theme Assets (from donor preload)
+    # 11b. Install One UI 9 Core Utilities (from donor preload)
     # =========================================================================
     donor_preload = Path(context.get("work_dir", base_dir / "work")) / "donor_preload"
 
     PRELOAD_TARGETS = [
-        ("apps/ClockPackage", "ClockPackage", "com.sec.android.app.clockpackage", False),
-        ("apps/SecCalculator_R", "SecCalculator_R", "com.sec.android.app.popupcalculator", False),
-        ("apps/SamsungCalendar", "SamsungCalendar", "com.samsung.android.calendar", False),
-        ("apps/VoiceNote_5.0", "VoiceNote_5.0", "com.sec.android.app.voicenote", False),
-        ("apps/SmartReminder", "SmartReminder", "com.samsung.android.app.reminder", False),
-        ("theme/COS_Q5_Thom_Browne_Edition_Theme", "COS_Q5_Thom_Browne_Edition_Theme", "com.samsung.ThomBrowne4thEdition_Fold", True),
-        ("theme/thom_browne_1.1_33_20210707.133-release", "thom_browne_1.1_33_20210707.133-release", "com.blackandwhite.thombrowne", True),
-        ("theme/ArialNarrowProRegular", "ArialNarrowProRegular", "com.monotype.android.font.ArialNarrowProRegular", True),
+        ("apps/ClockPackage", "ClockPackage", "com.sec.android.app.clockpackage"),
+        ("apps/SecCalculator_R", "SecCalculator_R", "com.sec.android.app.popupcalculator"),
+        ("apps/SamsungCalendar", "SamsungCalendar", "com.samsung.android.calendar"),
+        ("apps/VoiceNote_5.0", "VoiceNote_5.0", "com.sec.android.app.voicenote"),
+        ("apps/SmartReminder", "SmartReminder", "com.samsung.android.app.reminder"),
     ]
 
     installed_packages = []
-    for rel_src, app_folder, pkg_name, is_theme in PRELOAD_TARGETS:
+    for rel_src, app_folder, pkg_name in PRELOAD_TARGETS:
         apk_src = donor_preload / rel_src / f"{app_folder}.apk"
         if not apk_src.exists():
             continue
@@ -1292,8 +1289,19 @@ rt_tgsigqueueinfo: 1
             logger.warn(f"Failed to check native libs for {app_folder}: {e}")
 
         installed_packages.append(pkg_name)
-        category_label = "theme" if is_theme else "core utility"
-        logger.success(f"  [-] Installed {category_label} app: {app_folder} -> /system/app/{app_folder}")
+        logger.success(f"  [-] Installed core utility app: {app_folder} -> /system/app/{app_folder}")
+
+    # Clean up any removed theme artifacts if left in filesystem
+    for stale_app in ["COS_Q5_Thom_Browne_Edition_Theme", "thom_browne_1.1_33_20210707.133-release", "ArialNarrowProRegular"]:
+        stale_dir = sys_root / "system" / "app" / stale_app
+        if stale_dir.exists():
+            shutil.rmtree(stale_dir, ignore_errors=True)
+            logger.info(f"  [-] Cleaned up removed theme app: /system/app/{stale_app}")
+
+    stale_wp = sys_root / "system" / "etc" / "common" / "wallpaper"
+    if stale_wp.exists():
+        shutil.rmtree(stale_wp, ignore_errors=True)
+        logger.info("  [-] Cleaned up /system/etc/common/wallpaper")
 
     # Register allowed-system-preload XML entries
     if installed_packages:
@@ -1318,22 +1326,6 @@ rt_tgsigqueueinfo: 1
             xml_lines.append('</config>\n')
             standalone_xml.write_text("".join(xml_lines), encoding="utf-8")
             standalone_xml.chmod(0o644)
-
-    # Install Thom Browne wallpapers to /system/etc/common/wallpaper
-    wp_src_dir = donor_preload / "theme" / "wallpaper"
-    if wp_src_dir.exists():
-        wp_dst_dir = sys_root / "system" / "etc" / "common" / "wallpaper"
-        wp_dst_dir.mkdir(parents=True, exist_ok=True)
-        for root, dirs, files in os.walk(wp_src_dir):
-            rel = Path(root).relative_to(wp_src_dir)
-            target_sub = wp_dst_dir / rel
-            target_sub.mkdir(parents=True, exist_ok=True)
-            for f in files:
-                sf = Path(root) / f
-                df = target_sub / f
-                shutil.copy2(sf, df)
-                df.chmod(0o644)
-        logger.success("  [-] Installed Thom Browne Edition wallpapers to /system/etc/common/wallpaper")
 
     # =========================================================================
     # 12. Floating Feature & CSC Feature Injection

@@ -42,7 +42,7 @@ def apply(context):
                 m_path = Path(m)
                 m_lower = m_path.name.lower()
                 if any(x in m_lower for x in [
-                    "clockpackage", "calculator", "calendar", "voicenote", "reminder", "thombrowne", "arialnarrow"
+                    "clockpackage", "calculator", "calendar", "voicenote", "reminder"
                 ]):
                     continue
                 if m_path.exists() or m_path.is_symlink():
