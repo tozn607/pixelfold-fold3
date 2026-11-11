@@ -603,4 +603,51 @@ def apply(context):
             patch_file_content(q2q_rc, r'^(.*system system /dev/null.*)$', r'# \1')
             patch_file_content(q2q_rc, r'^(.*chmod 0644 /dev/null.*)$', r'# \1')
 
+    # 8. Patch libremotedisplay_wfd.so to fix Smart View and Wireless DeX without HDCP HAL
+    for wfd_so in [
+        sys_root / "system/lib64/libremotedisplay_wfd.so",
+        sys_root / "lib64/libremotedisplay_wfd.so",
+        fs_dir / "system/system/system/lib64/libremotedisplay_wfd.so",
+    ]:
+        if wfd_so.exists():
+            try:
+                data = bytearray(wfd_so.read_bytes())
+                patched = False
+
+                # Patch 1: WifiDisplaySource HDCP capability -> force 0 (disable)
+                # mov w8, #1; strb w8, [x19, #0x4ca] (28 00 80 52 68 2a 13 39)
+                # -> mov w8, wzr; strb w8, [x19, #0x4ca] (e8 03 1f 2a 68 2a 13 39)
+                p1_src = bytes.fromhex("28008052682a1339")
+                p1_dst = bytes.fromhex("e8031f2a682a1339")
+                if p1_src in data:
+                    data = data.replace(p1_src, p1_dst, 1)
+                    patched = True
+                    logger.info("  [-] Disabled WifiDisplaySource HDCP flag in libremotedisplay_wfd.so")
+
+                # Patch 2: WifiDisplaySink HDCP capability -> force 0 (disable)
+                # mov w8, #1; strb w8, [x19, #0x3da] (28 00 80 52 68 6a 0f 39)
+                # -> mov w8, wzr; strb w8, [x19, #0x3da] (e8 03 1f 2a 68 6a 0f 39)
+                p2_src = bytes.fromhex("28008052686a0f39")
+                p2_dst = bytes.fromhex("e8031f2a686a0f39")
+                if p2_src in data:
+                    data = data.replace(p2_src, p2_dst, 1)
+                    patched = True
+                    logger.info("  [-] Disabled WifiDisplaySink HDCP flag in libremotedisplay_wfd.so")
+
+                # Patch 3: On makeHDCP() failure in onReceiveM3Response, continue without HDCP instead of aborting
+                # strb wzr, [x19, #0x414]; mov w19, #-0x3f9; b #0x12a848 (7f 52 10 39 13 7f 80 12 ff fe ff 17)
+                # -> strb wzr, [x19, #0x414]; b #0x12aab8; b #0x12a848 (7f 52 10 39 9c ff ff 17 ff fe ff 17)
+                p3_src = bytes.fromhex("7f521039137f8012fffeff17")
+                p3_dst = bytes.fromhex("7f5210399cffff17fffeff17")
+                if p3_src in data:
+                    data = data.replace(p3_src, p3_dst, 1)
+                    patched = True
+                    logger.info("  [-] Bypassed HDCP instantiation error abort in libremotedisplay_wfd.so")
+
+                if patched:
+                    wfd_so.write_bytes(bytes(data))
+                    logger.success(f"  [-] Successfully patched {wfd_so.name} for Smart View & Wireless DeX")
+            except Exception as e:
+                logger.warn(f"Failed to patch {wfd_so}: {e}")
+
     return True

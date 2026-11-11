@@ -164,6 +164,8 @@
     "# === ADB & DEBUG ===",
     "persist.service.adb.enable=1",
     "persist.service.debuggable=1",
-    "persist.sys.usb.config=adb"
+    "persist.sys.usb.config=adb",
+    "# === SMART VIEW & WIRELESS DEX ===",
+    "wlan.wfd.hdcp=disable"
   ]
 }
