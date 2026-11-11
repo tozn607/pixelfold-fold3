@@ -72,7 +72,7 @@ show_help() {
     echo "  --status          Show current build & checkpoint status"
     echo "  --format <FMT>    Packaging format: 'img' (default) or 'package'"
     echo "  --img, --no-tar   Option 1: Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)"
-    echo "  --package, --tar  Option 2: Odin TAR and Fastboot/TWRP ZIP archives with versioned naming"
+    echo "  --package, --tar  Option 2: Odin TAR and TWRP/Fastboot 1-Click Flashable ZIP archive"
     echo "  --release         Alias for --package (Option 2)"
     echo "  --step <STAGE>    Force execution of a specific stage"
     echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb | package)"
@@ -165,7 +165,7 @@ if [ ${#ARGS[@]} -eq 0 ] && [ -t 0 ]; then
     echo ""
     echo "Select output packaging format:"
     echo "  1) Only flashable .img files (super.img & vendor_boot.img for TWRP/Fastboot) (Default - for testing)"
-    echo "  2) Odin-flashable .tar & Fastboot/TWRP ZIP (for Samsung Odin AP flash & TWRP/Fastboot releases)"
+    echo "  2) Odin TAR & TWRP/Fastboot 1-Click Flashable ZIP (for Samsung Odin AP flash & TWRP recovery releases)"
     read -rp "Enter choice [1-2, default=1]: " fmt_choice
     case "$fmt_choice" in
         2)
