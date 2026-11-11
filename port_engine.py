@@ -539,7 +539,168 @@ class PortEngine:
             sz = (self.donor_part_dir / "system_ext.img").stat().st_size / (1024**2)
             Logger.success(f"Retained donor OS partition: system_ext.img ({sz:.1f} MB)")
 
+        self.extract_donor_preload_assets()
         self.checkpoint.mark_done("stage_extract_donor")
+
+    def extract_donor_preload_assets(self):
+        """
+        Extracts One UI 9 core utility apps from Fold 5's userdata.img.lz4 (pdp_bkup)
+        and Thom Browne theme / font / wallpaper assets from Fold 5's prism.img.lz4
+        into WORK_DIR / donor_preload, keeping the git repository lightweight.
+        """
+        preload_dir = WORK_DIR / "donor_preload"
+        apps_dir = preload_dir / "apps"
+        theme_dir = preload_dir / "theme"
+
+        needed_apps = ["ClockPackage", "SecCalculator_R", "SamsungCalendar", "VoiceNote_5.0", "SmartReminder"]
+        needed_theme = ["COS_Q5_Thom_Browne_Edition_Theme", "thom_browne_1.1_33_20210707.133-release", "ArialNarrowProRegular"]
+
+        apps_present = all((apps_dir / a / f"{a}.apk").exists() for a in needed_apps)
+        theme_present = all((theme_dir / t / f"{t}.apk").exists() for t in needed_theme) and (theme_dir / "wallpaper").exists()
+
+        if apps_present and theme_present:
+            Logger.info("Fold 5 preload utilities and prism theme assets already extracted.")
+            return
+
+        preload_dir.mkdir(parents=True, exist_ok=True)
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        theme_dir.mkdir(parents=True, exist_ok=True)
+
+        if not hasattr(self, "donor_zip") or not self.donor_zip or not self.donor_zip.exists():
+            self.find_firmwares()
+
+        Logger.header("EXTRACTING PRELOAD APPS & THEME ASSETS FROM DONOR FIRMWARE")
+        t0 = time.time()
+
+        # 1. Extract core utility APKs from userdata.img.lz4 in AP tar
+        if not apps_present:
+            Logger.info("Extracting core utility APKs from Fold 5 userdata.img.lz4...")
+            tmp_user_dir = WORK_DIR / "tmp_userdata_extract"
+            tmp_user_dir.mkdir(parents=True, exist_ok=True)
+            tmp_user_img = WORK_DIR / "tmp_userdata.img"
+            try:
+                found_user = False
+                with zipfile.ZipFile(self.donor_zip, "r") as z:
+                    for info in z.infolist():
+                        if info.filename.startswith("AP_"):
+                            with z.open(info) as ap_stream:
+                                with tarfile.open(fileobj=ap_stream, mode="r|*") as tar:
+                                    for member in tar:
+                                        if member.name == "userdata.img.lz4":
+                                            found_user = True
+                                            Logger.info(f"Streaming userdata.img.lz4 ({member.size / (1024**3):.2f} GB)...")
+                                            fin = tar.extractfile(member)
+                                            with open(tmp_user_img, "wb") as fout:
+                                                p = subprocess.Popen([str(LZ4_BIN), "-d", "-q", "-c"],
+                                                                     stdin=subprocess.PIPE, stdout=fout)
+                                                while True:
+                                                    chunk = fin.read(4 * 1024 * 1024)
+                                                    if not chunk:
+                                                        break
+                                                    p.stdin.write(chunk)
+                                                p.stdin.close()
+                                                p.wait()
+                                                if p.returncode != 0:
+                                                    raise RuntimeError(f"LZ4 decompression of userdata.img failed with code {p.returncode}")
+                                            break
+                            break
+
+                if not found_user:
+                    Logger.warn("userdata.img.lz4 not found in donor AP; skipping userdata preload extraction.")
+                else:
+                    Logger.info("Unpacking userdata filesystem with imgkit...")
+                    res = subprocess.run([str(IMGKIT_BIN), "unpack", "-i", str(tmp_user_img), "-o", str(tmp_user_dir), "-c", "-l", "1"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    if res.returncode != 0:
+                        Logger.warn(f"imgkit unpack userdata.img failed: {res.stderr}")
+                    else:
+                        pdp_apks = next(tmp_user_dir.glob("**/apps_apks.zip"), None)
+                        if pdp_apks and pdp_apks.exists():
+                            with zipfile.ZipFile(pdp_apks, "r") as z_pdp:
+                                for app in needed_apps:
+                                    target_apk_name = f"{app}/{app}.apk"
+                                    try:
+                                        apk_data = z_pdp.read(target_apk_name)
+                                        dst_folder = apps_dir / app
+                                        dst_folder.mkdir(parents=True, exist_ok=True)
+                                        (dst_folder / f"{app}.apk").write_bytes(apk_data)
+                                        Logger.success(f"Extracted {app}.apk ({len(apk_data) / (1024**2):.1f} MB)")
+                                    except KeyError:
+                                        Logger.warn(f"Could not find {target_apk_name} in apps_apks.zip")
+                        else:
+                            Logger.warn("apps_apks.zip not found in unpacked userdata!")
+            finally:
+                tmp_user_img.unlink(missing_ok=True)
+                shutil.rmtree(tmp_user_dir, ignore_errors=True)
+
+        # 2. Extract theme, font & wallpapers from prism.img.lz4 in CSC tar
+        if not theme_present:
+            Logger.info("Extracting Thom Browne theme, font & wallpapers from Fold 5 prism.img.lz4...")
+            tmp_prism_dir = WORK_DIR / "tmp_prism_extract"
+            tmp_prism_dir.mkdir(parents=True, exist_ok=True)
+            tmp_prism_img = WORK_DIR / "tmp_prism.img"
+            try:
+                found_prism = False
+                with zipfile.ZipFile(self.donor_zip, "r") as z:
+                    for info in z.infolist():
+                        if info.filename.startswith("CSC_"):
+                            with z.open(info) as csc_stream:
+                                with tarfile.open(fileobj=csc_stream, mode="r|*") as tar:
+                                    for member in tar:
+                                        if member.name == "prism.img.lz4":
+                                            found_prism = True
+                                            Logger.info(f"Streaming prism.img.lz4 ({member.size / (1024**2):.1f} MB)...")
+                                            fin = tar.extractfile(member)
+                                            with open(tmp_prism_img, "wb") as fout:
+                                                p = subprocess.Popen([str(LZ4_BIN), "-d", "-q", "-c"],
+                                                                     stdin=subprocess.PIPE, stdout=fout)
+                                                while True:
+                                                    chunk = fin.read(2 * 1024 * 1024)
+                                                    if not chunk:
+                                                        break
+                                                    p.stdin.write(chunk)
+                                                p.stdin.close()
+                                                p.wait()
+                                                if p.returncode != 0:
+                                                    raise RuntimeError(f"LZ4 decompression of prism.img failed with code {p.returncode}")
+                                            break
+                            break
+
+                if not found_prism:
+                    Logger.warn("prism.img.lz4 not found in donor CSC; skipping prism asset extraction.")
+                else:
+                    Logger.info("Unpacking prism filesystem with imgkit...")
+                    res = subprocess.run([str(IMGKIT_BIN), "unpack", "-i", str(tmp_prism_img), "-o", str(tmp_prism_dir), "-c", "-l", "1"],
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    if res.returncode != 0:
+                        Logger.warn(f"imgkit unpack prism.img failed: {res.stderr}")
+                    else:
+                        for t in needed_theme:
+                            src_t = next(tmp_prism_dir.glob(f"**/{t}.apk"), None)
+                            if src_t and src_t.exists():
+                                dst_t = theme_dir / t
+                                dst_t.mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(src_t, dst_t / f"{t}.apk")
+                                Logger.success(f"Extracted {t}.apk ({src_t.stat().st_size / (1024**2):.1f} MB)")
+                            else:
+                                Logger.warn(f"Could not find {t}.apk in unpacked prism")
+
+                        wp_src = next(tmp_prism_dir.glob("**/etc/common/wallpaper"), None)
+                        if not wp_src:
+                            wp_src = next(tmp_prism_dir.glob("**/wallpaper"), None)
+                        if wp_src and wp_src.exists():
+                            dst_wp = theme_dir / "wallpaper"
+                            if dst_wp.exists():
+                                shutil.rmtree(dst_wp)
+                            shutil.copytree(wp_src, dst_wp)
+                            Logger.success("Extracted Thom Browne wallpapers from prism.img")
+                        else:
+                            Logger.warn("Could not find wallpaper folder in unpacked prism")
+            finally:
+                tmp_prism_img.unlink(missing_ok=True)
+                shutil.rmtree(tmp_prism_dir, ignore_errors=True)
+
+        Logger.success(f"Extracted preload apps and theme assets in {time.time() - t0:.1f}s")
 
     def unpack_single_img(self, img_path, out_dir):
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1319,8 +1480,12 @@ class PortEngine:
             Logger.info("ROM already patched and debloated. Skipping stage.")
             return
 
+        # Ensure donor preload utilities and theme assets are extracted
+        self.extract_donor_preload_assets()
+
         context = {
             "base_dir": BASE_DIR,
+            "work_dir": WORK_DIR,
             "fs_dir": self.fs_dir,
             "target_part_dir": self.target_part_dir,
             "config": self.config,
@@ -2161,10 +2326,21 @@ exit 0
         t_start = time.time()
         self.check_disk_space()
         self.find_firmwares()
+        if self.force_step == "find":
+            return
         self.stage_extract_target()
+        if self.force_step == "extract_target":
+            return
         self.stage_extract_donor()
+        if self.force_step == "extract_donor":
+            return
         self.stage_unpack_filesystems()
+        if self.force_step == "unpack_fs":
+            return
         self.stage_patch_and_debloat()
+        if self.force_step == "patch":
+            Logger.success("Patch stage completed successfully (--step patch specified). Stopping pipeline.")
+            return
         self.stage_repack_partitions()
         super_img = self.stage_build_super(sparse=sparse)
         vendor_boot_img = self.stage_patch_vendor_boot()

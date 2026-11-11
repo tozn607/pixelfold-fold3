@@ -1249,33 +1249,91 @@ rt_tgsigqueueinfo: 1
 
         logger.success("  [-] Bundled LibrePods APK, permissions & allowed-system-preload entries")
 
-    # Restore Samsung ClockPackage app (restored from userdata / debloat)
-    clock_apk_src = base_dir / "assets" / "ClockPackage.apk"
-    if clock_apk_src.exists():
-        clock_app_dir = sys_root / "system" / "app" / "ClockPackage"
-        clock_app_dir.mkdir(parents=True, exist_ok=True)
-        clock_apk_dst = clock_app_dir / "ClockPackage.apk"
-        shutil.copy2(clock_apk_src, clock_apk_dst)
-        clock_apk_dst.chmod(0o644)
+    # =========================================================================
+    # 11b. Install One UI 9 Core Utilities & Theme Assets (from donor preload)
+    # =========================================================================
+    donor_preload = Path(context.get("work_dir", base_dir / "work")) / "donor_preload"
 
+    PRELOAD_TARGETS = [
+        ("apps/ClockPackage", "ClockPackage", "com.sec.android.app.clockpackage", False),
+        ("apps/SecCalculator_R", "SecCalculator_R", "com.sec.android.app.popupcalculator", False),
+        ("apps/SamsungCalendar", "SamsungCalendar", "com.samsung.android.calendar", False),
+        ("apps/VoiceNote_5.0", "VoiceNote_5.0", "com.sec.android.app.voicenote", False),
+        ("apps/SmartReminder", "SmartReminder", "com.samsung.android.app.reminder", False),
+        ("theme/COS_Q5_Thom_Browne_Edition_Theme", "COS_Q5_Thom_Browne_Edition_Theme", "com.samsung.ThomBrowne4thEdition_Fold", True),
+        ("theme/thom_browne_1.1_33_20210707.133-release", "thom_browne_1.1_33_20210707.133-release", "com.blackandwhite.thombrowne", True),
+        ("theme/ArialNarrowProRegular", "ArialNarrowProRegular", "com.monotype.android.font.ArialNarrowProRegular", True),
+    ]
+
+    installed_packages = []
+    for rel_src, app_folder, pkg_name, is_theme in PRELOAD_TARGETS:
+        apk_src = donor_preload / rel_src / f"{app_folder}.apk"
+        if not apk_src.exists():
+            continue
+
+        target_dir = sys_root / "system" / "app" / app_folder
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target_apk = target_dir / f"{app_folder}.apk"
+        shutil.copy2(apk_src, target_apk)
+        target_apk.chmod(0o644)
+
+        # Extract native arm64 libraries if bundled in APK
+        try:
+            with zipfile.ZipFile(target_apk, "r") as z_apk:
+                for z_info in z_apk.infolist():
+                    if z_info.filename.startswith("lib/arm64-v8a/") and z_info.filename.endswith(".so"):
+                        so_name = Path(z_info.filename).name
+                        lib_dir = target_dir / "lib" / "arm64"
+                        lib_dir.mkdir(parents=True, exist_ok=True)
+                        dst_so = lib_dir / so_name
+                        dst_so.write_bytes(z_apk.read(z_info))
+                        dst_so.chmod(0o644)
+        except Exception as e:
+            logger.warn(f"Failed to check native libs for {app_folder}: {e}")
+
+        installed_packages.append(pkg_name)
+        category_label = "theme" if is_theme else "core utility"
+        logger.success(f"  [-] Installed {category_label} app: {app_folder} -> /system/app/{app_folder}")
+
+    # Register allowed-system-preload XML entries
+    if installed_packages:
         for sdir in [sys_root / "system/etc/sysconfig", prod_root / "etc/sysconfig"]:
-            if sdir.exists():
-                preload_xml = sdir / "allowed-system-preload-apps.xml"
-                if preload_xml.exists():
-                    ptext = preload_xml.read_text(encoding="utf-8", errors="ignore")
-                    if 'package="com.sec.android.app.clockpackage"' not in ptext:
-                        ptext = ptext.replace("</config>", "    <allowed-system-preload package=\"com.sec.android.app.clockpackage\"/>\n</config>")
-                        preload_xml.write_text(ptext, encoding="utf-8")
-                standalone_preload = sdir / "allowed-system-preload-clockpackage.xml"
-                standalone_preload.write_text(
-                    '<?xml version="1.0" encoding="utf-8"?>\n'
-                    '<config>\n'
-                    '    <allowed-system-preload package="com.sec.android.app.clockpackage" />\n'
-                    '</config>\n',
-                    encoding="utf-8"
-                )
-                standalone_preload.chmod(0o644)
-        logger.success("  [-] Restored Samsung ClockPackage to /system/app/ClockPackage & added allowed-system-preload")
+            if not sdir.exists():
+                continue
+            preload_xml = sdir / "allowed-system-preload-apps.xml"
+            if preload_xml.exists():
+                ptext = preload_xml.read_text(encoding="utf-8", errors="ignore")
+                for pkg in installed_packages:
+                    if f'package="{pkg}"' not in ptext:
+                        ptext = ptext.replace("</config>", f'    <allowed-system-preload package="{pkg}"/>\n</config>')
+                preload_xml.write_text(ptext, encoding="utf-8")
+
+            # Clean up old single-app XML if present
+            (sdir / "allowed-system-preload-clockpackage.xml").unlink(missing_ok=True)
+
+            standalone_xml = sdir / "allowed-system-preload-neva.xml"
+            xml_lines = ['<?xml version="1.0" encoding="utf-8"?>\n<config>\n']
+            for pkg in installed_packages:
+                xml_lines.append(f'    <allowed-system-preload package="{pkg}" />\n')
+            xml_lines.append('</config>\n')
+            standalone_xml.write_text("".join(xml_lines), encoding="utf-8")
+            standalone_xml.chmod(0o644)
+
+    # Install Thom Browne wallpapers to /system/etc/common/wallpaper
+    wp_src_dir = donor_preload / "theme" / "wallpaper"
+    if wp_src_dir.exists():
+        wp_dst_dir = sys_root / "system" / "etc" / "common" / "wallpaper"
+        wp_dst_dir.mkdir(parents=True, exist_ok=True)
+        for root, dirs, files in os.walk(wp_src_dir):
+            rel = Path(root).relative_to(wp_src_dir)
+            target_sub = wp_dst_dir / rel
+            target_sub.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                sf = Path(root) / f
+                df = target_sub / f
+                shutil.copy2(sf, df)
+                df.chmod(0o644)
+        logger.success("  [-] Installed Thom Browne Edition wallpapers to /system/etc/common/wallpaper")
 
     # =========================================================================
     # 12. Floating Feature & CSC Feature Injection
