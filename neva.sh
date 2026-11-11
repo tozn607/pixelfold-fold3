@@ -75,7 +75,7 @@ show_help() {
     echo "  --package, --tar  Option 2: Odin TAR and Fastboot/TWRP ZIP archives with versioned naming"
     echo "  --release         Alias for --package (Option 2)"
     echo "  --step <STAGE>    Force execution of a specific stage"
-    echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb)"
+    echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb | package)"
     echo "  --raw             Generate raw unsparse super.img (default is sparse)"
     echo "  --help, -h        Display this help message"
     echo ""

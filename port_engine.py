@@ -20,6 +20,7 @@ import os
 import sys
 import json
 import time
+import datetime
 import shutil
 import glob
 import re
@@ -1880,14 +1881,32 @@ class PortEngine:
             zip_file = OUTPUT_DIR / f"{release_prefix}-ZIP.zip"
 
             tar_files = ["super.img"]
-            if vendor_boot_img and vendor_boot_img.exists():
+            if (vendor_boot_img and vendor_boot_img.exists()) or (OUTPUT_DIR / "vendor_boot.img").exists():
                 tar_files.append("vendor_boot.img")
                 Logger.info("Including patched vendor_boot.img in Odin TAR (enables EROFS & disables AVB)...")
 
-            # 1. Build Odin-flashable TAR
-            Logger.info(f"Creating Odin flashable archive: {odin_tar.name}...")
-            tar_cmd = ["tar", "-cf", str(odin_tar), "-C", str(OUTPUT_DIR)] + tar_files
-            subprocess.run(tar_cmd, check=True)
+            # 1. Build Odin-flashable TAR (with LZ4-compressed .img.lz4 entries)
+            lz4_files = []
+            try:
+                for img_name in tar_files:
+                    src_img = OUTPUT_DIR / img_name
+                    lz4_img = OUTPUT_DIR / f"{img_name}.lz4"
+                    Logger.info(f"Compressing {img_name} -> {lz4_img.name} for Odin (lz4 -B6 --content-size)...")
+                    subprocess.run(
+                        [str(LZ4_BIN), "-B6", "--content-size", "-f", str(src_img), str(lz4_img)],
+                        check=True,
+                    )
+                    lz4_files.append(lz4_img)
+
+                Logger.info(f"Creating Odin flashable archive: {odin_tar.name}...")
+                odin_tar.unlink(missing_ok=True)
+                with tarfile.open(odin_tar, "w", format=tarfile.GNU_FORMAT) as tf:
+                    for lz4_img in lz4_files:
+                        tf.add(lz4_img, arcname=lz4_img.name)
+            finally:
+                for lz4_img in lz4_files:
+                    lz4_img.unlink(missing_ok=True)
+
             Logger.success(f"Odin flashable TAR created: {odin_tar} ({odin_tar.stat().st_size / (1024**3):.2f} GB)")
 
             # 2. Build ZIP of flashable .img files
@@ -1943,7 +1962,7 @@ class PortEngine:
             print("\nFlashing Instructions for Galaxy Z Fold 3:")
             print("  Option A (Samsung Odin - Recommended):")
             print(f"    Flash {odin_tar.name} in the AP slot.")
-            print("    (Contains both super.img and patched vendor_boot.img for 1-click install!)")
+            print("    (Contains super.img.lz4 and patched vendor_boot.img.lz4 for 1-click install!)")
             print("  Option B (TWRP / Fastboot):")
             print("    fastboot flash vendor_boot output/vendor_boot.img")
             print("    fastboot flash super output/super.img")
@@ -1963,14 +1982,14 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="NEVA Android 17 Porting Engine for Galaxy Z Fold 3")
     parser.add_argument("--clean", action="store_true", help="Clean workspace and start fresh from scratch")
-    parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb"], help="Force specific step execution")
+    parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb", "package"], help="Force specific step execution")
     parser.add_argument("--format", choices=["img", "package", "release", "tar", "both"], default="img", help="Packaging option: 'img' (Option 1: only flashable .img files, default for testing) or 'package' (Option 2: Odin TAR + Fastboot ZIP with versioned naming)")
     parser.add_argument("--package", "--release", "--tar", dest="package", action="store_true", help="Packaging Option 2: Build Odin-flashable .tar and Fastboot/TWRP .zip archives")
     parser.add_argument("--no-tar", "--img", dest="no_tar", action="store_true", help="Packaging Option 1: Only flashable .img files (default for testing)")
     parser.add_argument("--raw", action="store_true", help="Output raw (non-sparse) super.img instead of sparse")
 
     args = parser.parse_args()
-    if args.package:
+    if args.package or args.step == "package":
         fmt = "package"
     elif args.no_tar:
         fmt = "img"
