@@ -1,8 +1,8 @@
 {
   "rom_name": "NevaOS",
-  "rom_version": "1.1.0",
-  "build_date": "20261112",
-  "build_type": "Beta",
+  "rom_version": "1.0.1",
+  "build_date": "20261113",
+  "build_type": "Stable",
   "maintainer": "Anh Vinh (@ping2109official)",
   "device_name": "SM-F926B",
   "device_codename": "q2q",

@@ -106,7 +106,7 @@ show_help() {
     echo "  --release         Alias for --package (Option 2)"
     echo "  --img             Option 3: Only flashable .img files (Manual flashing via Fastboot/TWRP)"
     echo "  --step <STAGE>    Force execution of a specific stage"
-    echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb | package)"
+    echo "                    (extract_target | extract_donor | unpack_fs | patch | repack | build_super | patch_vb | package | updater)"
     echo "  --raw             Generate raw unsparse super.img (default is sparse)"
     echo "  --help, -h        Display this help message"
     echo ""

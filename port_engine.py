@@ -1951,6 +1951,70 @@ class PortEngine:
         build_date = info.get("build_date") or datetime.datetime.now().strftime("%Y%m%d")
         return f"nevaos-{codename}-{build_type}-{version}-{build_date}"
 
+    def compile_update_binary(self, output_path=None):
+        """
+        Compiles native freestanding AArch64 update-binary from modules/core_boot/src/updater.c.
+        Returns Path to the newly built binary if successful, or None on failure.
+        """
+        updater_src = BASE_DIR / "modules/core_boot/src/updater.c"
+        if not updater_src.exists():
+            Logger.warn(f"Source file {updater_src} does not exist.")
+            return None
+
+        out_bin = Path(output_path) if output_path else (BIN_DIR / "update-binary")
+        out_bin.parent.mkdir(parents=True, exist_ok=True)
+
+        lld_candidates = [
+            shutil.which("ld.lld"),
+            "/opt/homebrew/bin/ld.lld",
+            "/usr/local/bin/ld.lld",
+            "/opt/homebrew/opt/llvm/bin/ld.lld"
+        ]
+        lld_bin = next((c for c in lld_candidates if c and Path(c).exists()), None)
+        clang_bin = shutil.which("clang") or "/usr/bin/clang"
+
+        if not clang_bin or not Path(clang_bin).exists() or not lld_bin:
+            Logger.warn(f"Cannot compile update-binary: clang ({clang_bin}) or ld.lld ({lld_bin}) missing.")
+            return None
+
+        Logger.info("Compiling native AArch64 update-binary from source...")
+        cmd_cc = [
+            str(clang_bin), "-target", "aarch64-linux-gnu",
+            f"--ld-path={lld_bin}", "-static", "-nostdlib", "-O2",
+            str(updater_src), "-o", str(out_bin)
+        ]
+
+        strip_candidates = [
+            shutil.which("llvm-strip"),
+            shutil.which("gstrip"),
+            shutil.which("aarch64-linux-gnu-strip"),
+            "/opt/homebrew/opt/llvm/bin/llvm-strip",
+            "/opt/homebrew/opt/binutils/bin/gstrip"
+        ]
+        strip_bin = next((s for s in strip_candidates if s and Path(s).exists()), None)
+
+        try:
+            res = subprocess.run(cmd_cc, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if res.returncode != 0:
+                # Fallback with -fuse-ld in case clang version does not support --ld-path
+                cmd_cc_legacy = [
+                    str(clang_bin), "-target", "aarch64-linux-gnu",
+                    f"-fuse-ld={lld_bin}", "-static", "-nostdlib", "-O2",
+                    str(updater_src), "-o", str(out_bin)
+                ]
+                res2 = subprocess.run(cmd_cc_legacy, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                if res2.returncode != 0:
+                    Logger.warn(f"Compilation failed:\n{res.stderr}\n{res2.stderr}")
+                    return None
+            if strip_bin:
+                subprocess.run([str(strip_bin), str(out_bin)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            out_bin.chmod(0o755)
+            Logger.success(f"Built fresh update-binary: {out_bin} ({out_bin.stat().st_size} bytes)")
+            return out_bin
+        except Exception as e:
+            Logger.warn(f"Failed to auto-compile update-binary: {e}")
+            return None
+
     def build_twrp_meta_inf(self, target_dir):
         """
         Constructs TWRP flashable structure under target_dir / "META-INF":
@@ -1964,41 +2028,43 @@ class PortEngine:
         updater_script = meta_dir / "updater-script"
         updater_script.write_text("#MAGISK\n", encoding="utf-8")
 
-        update_bin_path = BIN_DIR / "update-binary"
-        simg2raw_bin = BIN_DIR / "simg2raw"
-        updater_src = BASE_DIR / "modules/core_boot/src/updater.c"
+        target_update_bin = meta_dir / "update-binary"
+        target_simg2raw = meta_dir / "simg2raw"
+        prebuilt_update_bin = BIN_DIR / "update-binary"
+        prebuilt_simg2raw = BIN_DIR / "simg2raw"
 
-        # Recompile update-binary if missing and compiler is present
-        if not update_bin_path.exists() and updater_src.exists():
-            lld_bin = shutil.which("ld.lld") or "/opt/homebrew/bin/ld.lld"
-            clang_bin = shutil.which("clang")
-            if clang_bin and Path(lld_bin).exists():
-                Logger.info("Compiling native AArch64 update-binary for TWRP...")
-                cmd_cc = [
-                    clang_bin, "-target", "aarch64-linux-gnu",
-                    f"-fuse-ld={lld_bin}", "-static", "-nostdlib", "-O2",
-                    str(updater_src), "-o", str(update_bin_path)
-                ]
-                strip_bin = shutil.which("gstrip") or "/opt/homebrew/opt/binutils/bin/gstrip"
-                try:
-                    subprocess.run(cmd_cc, check=True, stdout=subprocess.DEVNULL)
-                    if Path(strip_bin).exists():
-                        subprocess.run([strip_bin, str(update_bin_path)], check=False)
-                    update_bin_path.chmod(0o755)
-                    shutil.copy2(update_bin_path, simg2raw_bin)
-                    simg2raw_bin.chmod(0o755)
-                except Exception as e:
-                    Logger.warn(f"Failed to auto-compile update-binary: {e}")
+        # Generate fresh update-binary on each run from source instead of using prebuilt in bin
+        built_bin = self.compile_update_binary(output_path=target_update_bin)
 
-        if update_bin_path.exists():
-            shutil.copy2(update_bin_path, meta_dir / "update-binary")
-            (meta_dir / "update-binary").chmod(0o755)
+        if built_bin and target_update_bin.exists():
+            target_update_bin.chmod(0o755)
+            # Create simg2raw from the freshly compiled binary
+            shutil.copy2(target_update_bin, target_simg2raw)
+            target_simg2raw.chmod(0o755)
+
+            # Keep bin/ directory in sync with fresh build
+            try:
+                shutil.copy2(target_update_bin, prebuilt_update_bin)
+                prebuilt_update_bin.chmod(0o755)
+                shutil.copy2(target_update_bin, prebuilt_simg2raw)
+                prebuilt_simg2raw.chmod(0o755)
+            except Exception as e:
+                Logger.warn(f"Could not update bin/ cache: {e}")
         else:
-            Logger.warn("bin/update-binary not found; TWRP package might not be bootable from recovery!")
+            Logger.warn("Could not compile fresh update-binary; falling back to prebuilt in bin/...")
+            if prebuilt_update_bin.exists():
+                shutil.copy2(prebuilt_update_bin, target_update_bin)
+                target_update_bin.chmod(0o755)
+                Logger.info("Using prebuilt bin/update-binary as fallback.")
+            else:
+                Logger.warn("bin/update-binary not found; TWRP package might not be bootable from recovery!")
 
-        if simg2raw_bin.exists():
-            shutil.copy2(simg2raw_bin, meta_dir / "simg2raw")
-            (meta_dir / "simg2raw").chmod(0o755)
+            if prebuilt_simg2raw.exists():
+                shutil.copy2(prebuilt_simg2raw, target_simg2raw)
+                target_simg2raw.chmod(0o755)
+            elif target_update_bin.exists():
+                shutil.copy2(target_update_bin, target_simg2raw)
+                target_simg2raw.chmod(0o755)
 
         return meta_dir
 
@@ -2101,6 +2167,14 @@ class PortEngine:
 
     def run(self, format_choice="img", sparse=True):
         t_start = time.time()
+        if self.force_step in ["updater", "update_binary", "update-binary"]:
+            Logger.header("GENERATE UPDATE-BINARY")
+            bin_path = self.compile_update_binary(output_path=BIN_DIR / "update-binary")
+            if bin_path:
+                shutil.copy2(bin_path, BIN_DIR / "simg2raw")
+                (BIN_DIR / "simg2raw").chmod(0o755)
+                Logger.success(f"Generated new update-binary and simg2raw in {BIN_DIR}")
+            return
         self.check_disk_space()
         self.find_firmwares()
         if self.force_step == "find":
@@ -2174,7 +2248,7 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="NEVA Android 17 Porting Engine for Galaxy Z Fold 3")
     parser.add_argument("--clean", action="store_true", help="Clean workspace and start fresh from scratch")
-    parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb", "package"], help="Force specific step execution")
+    parser.add_argument("--step", choices=["find", "extract_target", "extract_donor", "unpack_fs", "patch", "repack", "build_super", "patch_vb", "package", "updater", "update_binary", "update-binary"], help="Force specific step execution")
     parser.add_argument("--format", choices=["zip", "package", "release", "tar", "both", "img"], default="zip", help="Packaging option: 'zip' (Option 1: TWRP flashable zip, default for testing), 'package' (Option 2: Odin TAR + TWRP ZIP), or 'img' (Option 3: only raw/sparse .img files)")
     parser.add_argument("--zip", action="store_true", help="Packaging Option 1: Build TWRP/Fastboot 1-Click Flashable .zip archive (Default - for testing)")
     parser.add_argument("--package", "--release", "--tar", dest="package", action="store_true", help="Packaging Option 2: Build Odin-flashable .tar and Fastboot/TWRP .zip archives")
