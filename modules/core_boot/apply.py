@@ -982,6 +982,15 @@ rt_tgsigqueueinfo: 1
     # 9. Android 17 cgroups & Linux 5.4 Kernel Compatibility
     # =========================================================================
     logger.info("  [*] Configuring cgroups2 controllers for Linux 5.4 (memory + freezer)...")
+    lpg_setup = sys_root / "system/lib64/libprocessgroup_setup.so"
+    if lpg_setup.exists():
+        lpg_data = bytearray(lpg_setup.read_bytes())
+        target_opt = b"memory_recursiveprot\x00"
+        if target_opt in lpg_data:
+            lpg_data = lpg_data.replace(target_opt, b"\x00" * len(target_opt))
+            lpg_setup.write_bytes(lpg_data)
+            logger.success("  [-] Stripped unsupported 'memory_recursiveprot' cgroup2 mount option from libprocessgroup_setup.so")
+
     cgroups_json = sys_root / "system/etc/cgroups.json"
     if cgroups_json.exists():
         with open(cgroups_json, "r", encoding="utf-8") as f:
