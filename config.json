@@ -17,11 +17,11 @@
     "block_size": 4096
   },
   "donor_device": {
-    "name": "Pixel 9 Pro Fold",
-    "model": "comet",
-    "codename": "comet",
-    "chipset": "Tensor G4",
-    "platform": "zuma_pro",
+    "name": "Pixel Fold",
+    "model": "felix",
+    "codename": "felix",
+    "chipset": "Tensor G2",
+    "platform": "gs201",
     "build_id": "CP4A.261105.040.A1",
     "os_version": "Android 17"
   },
@@ -35,8 +35,8 @@
       "product/priv-app/PixelCameraServices*",
       "product/app/GoogleCamera*",
       "product/priv-app/GoogleCamera*",
-      "product/overlay/PixelDisplayService__comet__auto_generated_rro_product.apk",
-      "product/overlay/ShannonIms__comet__auto_generated_rro_product.apk",
+      "product/overlay/PixelDisplayService__*__auto_generated_rro_product.apk",
+      "product/overlay/ShannonIms__*__auto_generated_rro_product.apk",
       "system_ext/etc/init/vendor.google.whitechapel.audio.hal.parserservice.rc",
       "system_ext/bin/hw/vendor.google.whitechapel.audio.hal.parserservice",
       "system_ext/etc/init/vendor.google.edgetpu_app_service@1.0-service.rc",
