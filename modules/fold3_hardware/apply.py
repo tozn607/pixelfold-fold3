@@ -269,6 +269,104 @@ def patch_framework_remote_display_safeguard(sys_root, logger):
         shutil.move(tmp_jar, framework_jar)
 
 
+def _inject_rc_setenv(rc_path: Path, env_name: str, env_val: str) -> bool:
+    """Insert `setenv <env_name> <env_val>` inside every service block in an init .rc file."""
+    with open(rc_path, "r", encoding="utf-8", errors="ignore") as f:
+        lines = f.readlines()
+
+    out = []
+    modified = False
+    i = 0
+    target_line = f"    setenv {env_name} {env_val}\n"
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        if re.match(r"^\s*service\s+\S+", line):
+            j = i + 1
+            block = []
+            while j < len(lines):
+                nxt = lines[j]
+                if nxt.strip() == "" or (nxt[0:1] not in (" ", "\t", "#")):
+                    break
+                block.append(nxt)
+                j += 1
+            has_env = any(re.search(rf"^\s*setenv\s+{re.escape(env_name)}\b", b) for b in block)
+            if not has_env:
+                out.append(target_line)
+                modified = True
+            out.extend(block)
+            i = j
+            continue
+        i += 1
+
+    if modified:
+        with open(rc_path, "w", encoding="utf-8") as f:
+            f.writelines(out)
+    return modified
+
+
+def inject_fold3_32bit_runtime(sys_root: Path, vendor_root: Path, preserve_dir: Path, fs_dir: Path, logger):
+    """Install Fold 3 32-bit linker/libc/LLNDK libs and configure 32-bit vendor HAL init scripts."""
+    android_sys = sys_root / "system" if (sys_root / "system").is_dir() else sys_root
+    lib32_sys = preserve_dir / "lib32_runtime" / "system"
+    if not lib32_sys.exists():
+        logger.warn("Preserved Fold 3 32-bit runtime directory not found; skipping 32-bit HAL runtime injection.")
+        return
+
+    # 1. Copy /system/bin/bootstrap/linker* (32-bit bionic dynamic linker)
+    src_boot = lib32_sys / "bin" / "bootstrap"
+    dst_boot = android_sys / "bin" / "bootstrap"
+    if src_boot.exists():
+        dst_boot.mkdir(parents=True, exist_ok=True)
+        for item in src_boot.iterdir():
+            if item.name.startswith("linker"):
+                dst = dst_boot / item.name
+                if dst.exists() or dst.is_symlink():
+                    dst.unlink()
+                shutil.copy2(item, dst, follow_symlinks=False)
+                if not dst.is_symlink():
+                    dst.chmod(0o755)
+        logger.success("  [-] Installed Fold 3 32-bit /system/bin/bootstrap/linker")
+
+    # 2. Point /system/bin/linker -> /system/bin/bootstrap/linker (Pixel runtime APEX has 64-bit only)
+    dst_linker = android_sys / "bin" / "linker"
+    if (dst_boot / "linker").exists() or (dst_boot / "linker").is_symlink():
+        dst_linker.parent.mkdir(parents=True, exist_ok=True)
+        if dst_linker.exists() or dst_linker.is_symlink():
+            dst_linker.unlink()
+        os.symlink("/system/bin/bootstrap/linker", dst_linker)
+        logger.success("  [-] Symlinked /system/bin/linker -> /system/bin/bootstrap/linker")
+
+    # 3. Copy /system/lib/*.so and /system/lib/bootstrap/*.so (32-bit Bionic + LLNDK)
+    copied_libs = 0
+    for rel_sub in ("lib", "lib/bootstrap"):
+        src_dir = lib32_sys / rel_sub
+        if src_dir.exists():
+            copied_libs += copy_tree_merge(src_dir, android_sys / rel_sub, overwrite=False)
+    if copied_libs:
+        logger.success(f"  [-] Injected {copied_libs} Fold 3 32-bit Bionic/LLNDK libraries into /system/lib")
+
+    # 4. Inject LD_LIBRARY_PATH into 32-bit Fold 3 vendor HAL service .rc files
+    hal_rc_patterns = [
+        "android.hardware.audio.service.rc",
+        "vendor.qti.media.c2@1.0-service.rc",
+        "android.hardware.media.omx@1.0-service.rc",
+        "android.hardware.drm@1.3-service.widevine.rc",
+        "android.hardware.cas@1.2-service*.rc",
+    ]
+    hal_ld_path = "/vendor/lib:/vendor/lib/hw:/apex/com.android.vndk.v30/lib:/system/lib:/system/lib/bootstrap"
+    vendor_init_dir = vendor_root / "etc" / "init"
+    if vendor_init_dir.exists():
+        seen_rcs = set()
+        for pat in hal_rc_patterns:
+            for rc_path in sorted(vendor_init_dir.glob(pat)):
+                if rc_path in seen_rcs or not rc_path.is_file():
+                    continue
+                seen_rcs.add(rc_path)
+                if _inject_rc_setenv(rc_path, "LD_LIBRARY_PATH", hal_ld_path):
+                    logger.success(f"  [-] Added 32-bit LD_LIBRARY_PATH env to vendor HAL init: {rc_path.name}")
+
+
 def apply(context):
     fs_dir = context["fs_dir"]
     target_part_dir = context.get("target_part_dir")
@@ -338,16 +436,60 @@ def apply(context):
 
             logger.success(f"Injected {c1 + c2 + c3} Fold 3 hardware files.")
 
+            # Install Fold 3 32-bit vendor HAL runtime & Foldable/Display configs
+            inject_fold3_32bit_runtime(sys_root, vendor_root, preserve_dir, fs_dir, logger)
+
+            lib32_etc = preserve_dir / "lib32_runtime" / "system" / "etc"
+            android_sys = sys_root / "system" if (sys_root / "system").is_dir() else sys_root
+            for cfg_name in ("device_state_configuration.xml", "display_settings.xml", "displayconfig"):
+                src_cfg = lib32_etc / cfg_name
+                if src_cfg.exists():
+                    dst_cfg = android_sys / "etc" / cfg_name
+                    if src_cfg.is_dir():
+                        copy_tree_merge(src_cfg, dst_cfg, overwrite=True)
+                    else:
+                        dst_cfg.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_cfg, dst_cfg)
+                    logger.success(f"  [-] Restored Fold 3 config: system/etc/{cfg_name}")
+
+    # 2b. Remove conflicting Pixel comet display configs and inject Treble GSI overlays
+    comet_disp = prod_root / "etc" / "displayconfig"
+    if comet_disp.exists():
+        shutil.rmtree(comet_disp, ignore_errors=True)
+        logger.info("  [-] Removed conflicting Pixel comet product/etc/displayconfig")
+
+    base_dir = Path(context["base_dir"])
+    treble_overlay_dir = base_dir / "mysticgsi" / "patches" / "all" / "17" / "product" / "overlay"
+    treble_overlays = [
+        "treble-overlay-tethering-nobpf.apk",
+        "treble-overlay-sec-ims.apk",
+        "treble-overlay-caf-ims.apk",
+        "treble-overlay-telephony-caf-ims.apk",
+        "treble-overlay-misc-spen-pointer.apk",
+    ]
+    if treble_overlay_dir.exists():
+        dest_ov_dir = prod_root / "overlay"
+        dest_ov_dir.mkdir(parents=True, exist_ok=True)
+        ov_count = 0
+        for ov_name in treble_overlays:
+            src_ov = treble_overlay_dir / ov_name
+            if src_ov.exists():
+                shutil.copy2(src_ov, dest_ov_dir / ov_name)
+                ov_count += 1
+        if ov_count:
+            logger.success(f"  [-] Installed {ov_count} Treble 17 GSI overlays into product/overlay")
+
     # 3. VINTF manifest & VNDK v30 compatibility
     sysext_manifest = sys_root / "system_ext/etc/vintf/manifest.xml"
     if sysext_manifest.exists():
         with open(sysext_manifest, "r", encoding="utf-8") as f:
             m_content = f.read()
         if "<version>30</version>" not in m_content:
-            m_content = m_content.replace(
-                "<vendor-ndk>\n        <version>33</version>\n    </vendor-ndk>",
-                "<vendor-ndk>\n        <version>30</version>\n    </vendor-ndk>\n    <vendor-ndk>\n        <version>33</version>\n    </vendor-ndk>"
-            )
+            vndk30_block = "    <vendor-ndk>\n        <version>30</version>\n    </vendor-ndk>\n"
+            if "<vendor-ndk>" in m_content:
+                m_content = re.sub(r"([ \t]*<vendor-ndk>)", vndk30_block + r"\1", m_content, count=1)
+            elif "</manifest>" in m_content:
+                m_content = m_content.replace("</manifest>", vndk30_block + "</manifest>")
             with open(sysext_manifest, "w", encoding="utf-8") as f:
                 f.write(m_content)
             logger.success("  [-] Added <vendor-ndk><version>30</version></vendor-ndk> to system_ext VINTF manifest")
@@ -423,6 +565,15 @@ def apply(context):
             r'^(init\.svc\.vendor\.wvkprov_server_hal\s+.*)$',
             r'# \1'
         )
+        with open(sysext_prop_ctx, "r", encoding="utf-8", errors="ignore") as f:
+            prop_ctx_lines = f.readlines()
+        filtered_ctx = [ln for ln in prop_ctx_lines if not ln.lstrip().startswith("vendor.camera")]
+        if len(filtered_ctx) != len(prop_ctx_lines):
+            with open(sysext_prop_ctx, "w", encoding="utf-8") as f:
+                f.writelines(filtered_ctx)
+            logger.success(
+                f"  [-] Removed {len(prop_ctx_lines) - len(filtered_ctx)} vendor.camera lines from system_ext_property_contexts"
+            )
 
     # 7. Patch vendor hardware init scripts for cgroup freezer permissions
     for q2q_rc in [
