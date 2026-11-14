@@ -1,13 +1,12 @@
 {
-  "rom_name": "NevaOS",
+  "rom_name": "PixelFold-Fold3",
   "rom_version": "1.0.1",
-  "build_date": "20261113",
+  "build_date": "20261114",
   "build_type": "Stable",
   "maintainer": "Anh Vinh (@ping2109official)",
   "device_name": "SM-F926B",
   "device_codename": "q2q",
-  "donor_device": "SM-F946B",
-  "donor_codename": "q5q",
-  "android_version": "17",
-  "oneui_version": "9.0"
+  "donor_device": "Pixel 9 Pro Fold",
+  "donor_codename": "comet",
+  "android_version": "17"
 }

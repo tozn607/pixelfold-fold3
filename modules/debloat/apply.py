@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-NevaOS Debloat Module
-Removes bloatware, Knox containers, telemetry, carrier bloat, and incompatible services.
+PixelFold-Fold3 Debloat Module
+Removes Tensor-specific services, telemetry, carrier bloat, conflicting comet overlays, and Google bloat.
 """
 
 import glob
@@ -9,13 +9,8 @@ import shutil
 from pathlib import Path
 
 
-def apply(context):
-    fs_dir = context["fs_dir"]
-    config = context.get("config", {})
-    logger = context["logger"]
-
-    logger.info("Executing comprehensive debloat...")
-
+def _resolve_part_roots(fs_dir: Path):
+    """Return lists of candidate roots for system, product, and system_ext."""
     sys_root = fs_dir / "system" / "system"
     if not sys_root.exists():
         sys_root = fs_dir / "system"
@@ -24,27 +19,50 @@ def apply(context):
     if not prod_root.exists():
         prod_root = fs_dir / "product"
 
+    sys_ext_root = fs_dir / "system_ext" / "system_ext"
+    if not sys_ext_root.exists():
+        sys_ext_root = fs_dir / "system_ext"
+
+    return sys_root, prod_root, sys_ext_root
+
+
+def _expand_debloat_globs(pat: str, fs_dir: Path, sys_root: Path, prod_root: Path, sys_ext_root: Path):
+    """Expand a config debloat pattern across both flat and nested SAR partition layouts."""
+    prefix_roots = {
+        "system/": [fs_dir / "system" / "system", fs_dir / "system", sys_root],
+        "product/": [fs_dir / "product" / "product", fs_dir / "product", prod_root, sys_root / "product"],
+        "system_ext/": [fs_dir / "system_ext" / "system_ext", fs_dir / "system_ext", sys_ext_root, sys_root / "system_ext"],
+    }
+    globs = [str(fs_dir / pat)]
+    for prefix, roots in prefix_roots.items():
+        if pat.startswith(prefix):
+            rel = pat[len(prefix):]
+            for root in roots:
+                globs.append(str(root / rel))
+    return globs
+
+
+def apply(context):
+    fs_dir = Path(context["fs_dir"])
+    config = context.get("config", {})
+    logger = context["logger"]
+
+    logger.info("Executing Pixel aggressive debloat & Tensor cleanup...")
+
+    sys_root, prod_root, sys_ext_root = _resolve_part_roots(fs_dir)
+
     purged_count = 0
     debloat_categories = config.get("debloat", {})
 
     for cat, patterns in debloat_categories.items():
         cat_purged = 0
         for pat in patterns:
-            candidate_globs = [str(fs_dir / pat)]
-            if pat.startswith("system/"):
-                candidate_globs.append(str(fs_dir / "system" / pat))
-            elif pat.startswith("product/"):
-                candidate_globs.append(str(fs_dir / "product" / pat))
+            candidate_globs = _expand_debloat_globs(pat, fs_dir, sys_root, prod_root, sys_ext_root)
             matched = []
             for cg in candidate_globs:
                 matched.extend(glob.glob(cg))
-            for m in set(matched):
+            for m in sorted(set(matched)):
                 m_path = Path(m)
-                m_lower = m_path.name.lower()
-                if any(x in m_lower for x in [
-                    "clockpackage", "calculator", "calendar", "voicenote", "reminder"
-                ]):
-                    continue
                 if m_path.exists() or m_path.is_symlink():
                     if m_path.is_dir() and not m_path.is_symlink():
                         shutil.rmtree(m_path, ignore_errors=True)
@@ -55,81 +73,45 @@ def apply(context):
         if cat_purged > 0:
             logger.info(f"  [-] Debloated {cat_purged} targets from category '{cat}'")
 
-    # Disable incompatible Qualcomm HAL services from Snapdragon 8 Gen 2 / donor system_ext
-    for qcc_rc in [
-        sys_root / "system_ext/etc/init/vendor.qti.hardware.qccsyshal@1.2-service.rc",
-        sys_root / "system_ext/etc/init/vendor.qti.qccsyshal_aidl-service.rc",
-        fs_dir / "system_ext/system_ext/etc/init/vendor.qti.hardware.qccsyshal@1.2-service.rc",
-        fs_dir / "system_ext/system_ext/etc/init/vendor.qti.qccsyshal_aidl-service.rc",
-    ]:
-        if qcc_rc.exists():
-            qcc_rc.unlink(missing_ok=True)
-            logger.info(f"  [-] Removed incompatible Qualcomm service init script: {qcc_rc.name}")
+    # Remove conflicting Pixel 9 Pro Fold (comet) overlays so Fold 3 / Treble overlays take precedence
+    comet_overlays = [
+        "framework-res__comet__auto_generated_rro_product.apk",
+        "PixelDisplayService__comet__auto_generated_rro_product.apk",
+        "ShannonIms__comet__auto_generated_rro_product.apk",
+    ]
+    for overlay_dir in {prod_root / "overlay", fs_dir / "product" / "overlay"}:
+        if not overlay_dir.exists():
+            continue
+        for ov_name in comet_overlays:
+            ov_path = overlay_dir / ov_name
+            if ov_path.exists() or ov_path.is_symlink():
+                if ov_path.is_dir() and not ov_path.is_symlink():
+                    shutil.rmtree(ov_path, ignore_errors=True)
+                else:
+                    ov_path.unlink(missing_ok=True)
+                purged_count += 1
+                logger.info(f"  [-] Removed conflicting comet overlay: {ov_name}")
 
-    # Disable incompatible Qualcomm loc_sys_service from Snapdragon 8 Gen 2 / donor system_ext
-    # Fold 3 (SM8350) uses HIDL GNSS (android.hardware.gnss@2.1-service-qti), not AIDL ILocAidlGnss
-    for loc_target in [
-        sys_root / "system_ext/etc/init/loc_sys_service.rc",
-        fs_dir / "system_ext/system_ext/etc/init/loc_sys_service.rc",
-        fs_dir / "system_ext/etc/init/loc_sys_service.rc",
-        sys_root / "system_ext/bin/loc_sys_service",
-        fs_dir / "system_ext/system_ext/bin/loc_sys_service",
-        fs_dir / "system_ext/bin/loc_sys_service",
-    ]:
-        if loc_target.exists():
-            loc_target.unlink(missing_ok=True)
-            logger.info(f"  [-] Removed incompatible Qualcomm GNSS service target: {loc_target.name}")
-
-    # Debloat Fold 5 Qualcomm QCC app to stop 15s ANR loop and debuggerd dump storm
-    for qcc_app in [
-        sys_root / "system_ext/app/QCC",
-        fs_dir / "system_ext/system_ext/app/QCC",
-        sys_root / "system_ext/priv-app/QCC",
-        fs_dir / "system_ext/system_ext/priv-app/QCC",
-    ]:
-        if qcc_app.exists():
-            shutil.rmtree(qcc_app, ignore_errors=True)
-            logger.info(f"  [-] Removed incompatible Fold 5 QCC app: {qcc_app}")
-
-    # Remove Fold 5 RRO overlay so Fold 3 RRO overlay takes precedence
-    q5q_rro = prod_root / "overlay/framework-res__q5qxxx__auto_generated_rro_product.apk"
-    if q5q_rro.exists():
-        q5q_rro.unlink()
-        logger.info("  [-] Removed Fold 5 q5q RRO product overlay")
-
-    # Remove Fold 5 product SoftapOverlay so Fold 3 vendor SoftapOverlay takes precedence
-    q5q_softap = prod_root / "overlay/SoftapOverlay"
-    if q5q_softap.exists():
-        shutil.rmtree(q5q_softap, ignore_errors=True)
-        logger.info("  [-] Removed Fold 5 product SoftapOverlay (vendor SoftapOverlay will take precedence)")
-
-    # Clean stale dexpreopt boot images, oat directories, and vdex files (UN1CA debloat parity)
-    # Required whenever framework.jar or system components are modified
+    # Clean stale dexpreopt boot images, oat directories, and vdex files
     logger.info("  [*] Purging stale dexpreopt boot caches and oat directories...")
-    fw_dir = sys_root / "framework"
-    if not fw_dir.exists():
-        fw_dir = fs_dir / "system" / "system" / "framework"
+    for fw_dir in {sys_root / "framework", fs_dir / "system" / "system" / "framework"}:
+        if fw_dir.exists():
+            shutil.rmtree(fw_dir / "arm", ignore_errors=True)
+            shutil.rmtree(fw_dir / "arm64", ignore_errors=True)
+            for ext in ("*.vdex", "*.art", "*.oat"):
+                for cache_file in fw_dir.glob(ext):
+                    cache_file.unlink(missing_ok=True)
 
-    if fw_dir.exists():
-        shutil.rmtree(fw_dir / "arm", ignore_errors=True)
-        shutil.rmtree(fw_dir / "arm64", ignore_errors=True)
-        for vdex in fw_dir.glob("*.vdex"):
-            vdex.unlink(missing_ok=True)
-        for art in fw_dir.glob("*.art"):
-            art.unlink(missing_ok=True)
-        for oat in fw_dir.glob("*.oat"):
-            oat.unlink(missing_ok=True)
-
-    for etc_dir in [sys_root / "etc", fs_dir / "system" / "system" / "etc"]:
+    for etc_dir in {sys_root / "etc", fs_dir / "system" / "system" / "etc"}:
         if etc_dir.exists():
             (etc_dir / "boot-image.prof").unlink(missing_ok=True)
             (etc_dir / "boot-image.bprof").unlink(missing_ok=True)
 
-    for part_root in [sys_root, prod_root, fs_dir / "system", fs_dir / "product"]:
+    for part_root in {sys_root, prod_root, sys_ext_root, fs_dir / "system", fs_dir / "product", fs_dir / "system_ext"}:
         if part_root.exists():
             for oat_dir in part_root.glob("**/oat"):
                 if oat_dir.is_dir():
                     shutil.rmtree(oat_dir, ignore_errors=True)
 
-    logger.success(f"Purged {purged_count} bloatware, telemetry, and Knox items total.")
+    logger.success(f"Purged {purged_count} bloatware, telemetry, and Tensor-specific items total.")
     return True
