@@ -22,29 +22,67 @@ from pathlib import Path
 from engine.fs_utils import patch_file_content
 
 
-def elf_build_id(data):
-    if len(data) < 0x40 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
-        return None
-    try:
-        e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
-        e_phentsize = struct.unpack_from("<H", data, 0x36)[0]
-        e_phnum = struct.unpack_from("<H", data, 0x38)[0]
-        for i in range(e_phnum):
-            off = e_phoff + i * e_phentsize
-            if struct.unpack_from("<I", data, off)[0] != 4:
+def _find_llvm_tool(name):
+    cand = Path("/opt/homebrew/opt/llvm/bin") / name
+    if cand.exists():
+        return str(cand)
+    return shutil.which(name) or shutil.which(name.replace("llvm-", ""))
+
+
+def _get_elf_symbols(elf_path):
+    """Return mapping of symbol name (both full and unversioned) -> VMA using llvm-nm."""
+    nm_bin = _find_llvm_tool("llvm-nm")
+    if not nm_bin:
+        return {}
+    out = subprocess.check_output([nm_bin, "-D", "--defined-only", str(elf_path)], text=True)
+    syms = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            try:
+                vma = int(parts[0], 16)
+            except ValueError:
                 continue
-            p_offset = struct.unpack_from("<Q", data, off + 8)[0]
-            p_filesz = struct.unpack_from("<Q", data, off + 32)[0]
-            pos, end = p_offset, p_offset + p_filesz
-            while pos + 12 <= end:
-                namesz, descsz, ntype = struct.unpack_from("<III", data, pos)
-                desc_off = pos + 12 + ((namesz + 3) & ~3)
-                if ntype == 3:
-                    return data[desc_off:desc_off + descsz].hex()
-                pos = desc_off + ((descsz + 3) & ~3)
-    except Exception:
+            name = parts[2]
+            syms[name] = vma
+            base = name.split("@")[0]
+            syms.setdefault(base, vma)
+    return syms
+
+
+def _get_plt_entry_vma(elf_path, symbol_substr):
+    """Return VMA of the first PLT stub whose label contains symbol_substr."""
+    objdump_bin = _find_llvm_tool("llvm-objdump")
+    if not objdump_bin:
         return None
+    out = subprocess.check_output([objdump_bin, "-d", "-j", ".plt", str(elf_path)], text=True)
+    pat = re.compile(r"^([0-9a-fA-F]+)\s+<([^>]+)>:")
+    for line in out.splitlines():
+        m = pat.match(line.strip())
+        if m and symbol_substr in m.group(2):
+            return int(m.group(1), 16)
     return None
+
+
+def _get_func_span(elf_path, func_name):
+    """Return (start_vma, end_vma) of func_name inside .text using llvm-nm -n."""
+    nm_bin = _find_llvm_tool("llvm-nm")
+    if not nm_bin:
+        return None, None
+    out = subprocess.check_output([nm_bin, "-D", "-n", "--defined-only", str(elf_path)], text=True)
+    parsed = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            try:
+                parsed.append((int(parts[0], 16), parts[2].split("@")[0]))
+            except ValueError:
+                continue
+    for idx, (vma, name) in enumerate(parsed):
+        if name == func_name or name.startswith(func_name):
+            end_vma = parsed[idx + 1][0] if idx + 1 < len(parsed) else vma + 0x1000
+            return vma, max(end_vma, vma + 0x300)
+    return None, None
 
 
 def elf_vma_to_offset(data, vma):
@@ -73,6 +111,8 @@ def elf_vma_to_offset(data, vma):
 
 BPF_STUB_R1 = bytes.fromhex("b7000000010000009500000000000000")  # mov r0, 1; exit
 BPF_STUB_R0 = bytes.fromhex("b7000000000000009500000000000000")  # mov r0, 0; exit
+NOP_ARM64 = struct.pack("<I", 0xD503201F)
+RET_ARM64 = 0xD65F03C0
 
 
 def patch_bpfloader_stubs(bpfloader_path, logger):
@@ -104,37 +144,138 @@ def patch_bpfloader_stubs(bpfloader_path, logger):
     return True
 
 
-RINGBUF_SHIM_BUILD_ID = "ca9e5f8016202a5e6a8a149f066d4930"
-RINGBUF_SHIM_OFFSET = 0xDF18
-RINGBUF_SHIM_ORIG = bytes.fromhex("f21b0094001840b9c1808052e2031f2af21b0094")
-RINGBUF_SHIM_PATCH = bytes.fromhex("0000805201008052841c00941f2003d51f2003d5")
-RINGBUF_LOOPBACK_BRANCH_OFFSET = 0x11F8C
-RINGBUF_LOOPBACK_BRANCH_ORIG = bytes.fromhex("680a0035")
-RINGBUF_LOOPBACK_BRANCH_PATCH = bytes.fromhex("1f2003d5")
-RINGBUF_LOOPBACK_START_OFFSET = 0x12110
-RINGBUF_LOOPBACK_START_ORIG = bytes.fromhex("3f2303d5ff4301d1")
-RINGBUF_LOOPBACK_START_PATCH = bytes.fromhex("20008052c0035fd6")
-RINGBUF_CLAT_SPAWN_OFFSET = 0xD2A8
-RINGBUF_CLAT_SPAWN_ORIG = bytes.fromhex("01288052")
-RINGBUF_CLAT_SPAWN_PATCH = bytes.fromhex("01088052")
-RINGBUF_CLAT_ABORT_OFFSET = 0xBE58
-RINGBUF_CLAT_ABORT_ORIG = bytes.fromhex("000a0054")
-RINGBUF_CLAT_ABORT_PATCH = bytes.fromhex("1f2003d5")
+def patch_init_selinux_permissive(init_path, logger):
+    """Patch /system/bin/init SELinux IsEnforcing check to return permissive (0)."""
+    init_path = Path(init_path)
+    if not init_path.exists():
+        return False
+    orig = bytes.fromhex("1f0400710001005420008052")
+    patched = bytes.fromhex("1f0400710001005400008052")
+    data = bytearray(init_path.read_bytes())
+    cnt = data.count(orig)
+    if cnt >= 1:
+        off = data.find(orig)
+        data[off:off + len(orig)] = patched
+        init_path.write_bytes(data)
+        logger.success(f"  [-] Patched /system/bin/init SELinux enforcing check at {hex(off)} (count={cnt})")
+        return True
+    if patched in data:
+        logger.info("  [-] /system/bin/init SELinux check already patched")
+        return True
+    logger.warn("  [!] Could not locate IsEnforcing pattern in /system/bin/init")
+    return False
+
+
+def patch_bionic_libc_54_compat(libc_path, logger):
+    """Dynamically patch Bionic prctl(PR_SET_VMA) and close_range() in libc.so for Linux 5.4."""
+    libc_path = Path(libc_path)
+    if not libc_path.exists():
+        return False
+    data = bytearray(libc_path.read_bytes())
+    syms = _get_elf_symbols(libc_path)
+    changed = False
+
+    # 1. Patch prctl@@LIBC to short-circuit PR_SET_VMA (0x53564d41) -> return 0
+    vma_prctl = syms.get("prctl")
+    if vma_prctl:
+        off = elf_vma_to_offset(data, vma_prctl)
+        if off is not None and off + 48 <= len(data):
+            insns = struct.unpack_from("<12I", data, off)
+            # Expected unpatched: bti c; mov x8, #0xa7; svc #0; cmn x0, #0xfff; b.hs err; ret; 6+ nops
+            if insns[:4] == (0xD503245F, 0xD28014E8, 0xD4000001, 0xB13FFC1F) and insns[5] == RET_ARM64 and all(x == 0xD503201F for x in insns[6:12]):
+                bhs = insns[4]
+                imm19 = (bhs >> 5) & 0x7FFFF
+                if imm19 & 0x40000:
+                    imm19 -= 0x80000
+                new_bhs = 0x54000000 | (((imm19 - 4) & 0x7FFFF) << 5) | (bhs & 0x1F)
+                new_insns = (
+                    0xD503245F,  # bti c
+                    0x5289A829,  # mov w9, #0x4d41
+                    0x72AA6AC9,  # movk w9, #0x5356, lsl #16
+                    0x6B09001F,  # cmp w0, w9
+                    0x540000C0,  # b.eq +24 (to off + 0x28)
+                    0xD28014E8,  # mov x8, #0xa7
+                    0xD4000001,  # svc #0
+                    0xB13FFC1F,  # cmn x0, #0xfff
+                    new_bhs,     # b.hs __set_errno_internal
+                    RET_ARM64,   # ret
+                    0xD2800000,  # mov x0, #0
+                    RET_ARM64,   # ret
+                )
+                struct.pack_into("<12I", data, off, *new_insns)
+                changed = True
+                logger.success(f"  [-] Patched {libc_path.name} prctl(PR_SET_VMA) -> 0 at {hex(off)}")
+
+    # 2. Patch close_range@@LIBC_U (Linux 5.9+ syscall 436) -> return 0
+    vma_cr = syms.get("close_range")
+    if vma_cr:
+        off_cr = elf_vma_to_offset(data, vma_cr)
+        if off_cr is not None and off_cr + 12 <= len(data):
+            insns_cr = struct.unpack_from("<3I", data, off_cr)
+            if insns_cr == (0xD503245F, 0xD2803688, 0xD4000001):
+                struct.pack_into("<3I", data, off_cr, 0xD503245F, 0xD2800000, RET_ARM64)
+                changed = True
+                logger.success(f"  [-] Patched {libc_path.name} close_range -> 0 at {hex(off_cr)}")
+
+    if changed:
+        libc_path.write_bytes(data)
+    return changed
+
+
+def patch_netd_54_compat(netd_path, logger):
+    """Dynamically stub libnetd_updatable_init@plt and strip 0x100 posix_spawn flag in netd."""
+    netd_path = Path(netd_path)
+    if not netd_path.exists():
+        return False
+    data = bytearray(netd_path.read_bytes())
+    changed = False
+
+    plt_vma = _get_plt_entry_vma(netd_path, "libnetd_updatable_init")
+    if plt_vma:
+        off = elf_vma_to_offset(data, plt_vma)
+        if off is not None and off + 16 <= len(data):
+            struct.pack_into("<4I", data, off, 0x52800000, RET_ARM64, 0xD503201F, 0xD503201F)
+            changed = True
+            logger.success(f"  [-] Stubbed netd libnetd_updatable_init@plt -> 0 at {hex(off)}")
+
+    spawn_orig = bytes.fromhex("01288052")
+    spawn_patch = bytes.fromhex("01088052")
+    idx = 0
+    spawn_cnt = 0
+    while True:
+        pos = data.find(spawn_orig, idx)
+        if pos == -1:
+            break
+        nxt = struct.unpack_from("<I", data, pos + 4)[0] if pos + 8 <= len(data) else 0
+        if (nxt >> 26) == 0x25:  # bl posix_spawnattr_setflags@plt
+            data[pos:pos + 4] = spawn_patch
+            spawn_cnt += 1
+            changed = True
+        idx = pos + 4
+    if spawn_cnt:
+        logger.success(f"  [-] Patched netd posix_spawnattr_setflags (0x140 -> 0x40, {spawn_cnt} site)")
+
+    if changed:
+        netd_path.write_bytes(data)
+    return changed
 
 
 def build_ringbuf_shim_lib(capex, bin_dir, logger):
-    """Extract, verify and patch libservice-connectivity.so. Returns bytes or None."""
+    """Extract libservice-connectivity.so from tethering APEX and dynamically patch for Linux 5.4."""
     sevenzip_bin = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
     lib = None
-    if capex.exists() and sevenzip_bin:
-        tmpdir = Path(tempfile.mkdtemp(prefix="neva_ringbuf_"))
-        try:
+    tmpdir = Path(tempfile.mkdtemp(prefix="neva_ringbuf_"))
+    try:
+        if capex and Path(capex).exists() and sevenzip_bin:
             with zipfile.ZipFile(capex) as z:
-                inner = z.read("original_apex")
-            inner_path = tmpdir / "original.apex"
-            inner_path.write_bytes(inner)
-            with zipfile.ZipFile(inner_path) as z:
-                payload = z.read("apex_payload.img")
+                names = set(z.namelist())
+                if "original_apex" in names:
+                    inner_path = tmpdir / "original.apex"
+                    inner_path.write_bytes(z.read("original_apex"))
+                    with zipfile.ZipFile(inner_path) as z2:
+                        payload = z2.read("apex_payload.img")
+                else:
+                    payload = z.read("apex_payload.img")
             payload_path = tmpdir / "apex_payload.img"
             payload_path.write_bytes(payload)
             outdir = tmpdir / "ext"
@@ -145,47 +286,93 @@ def build_ringbuf_shim_lib(capex, bin_dir, logger):
             cand = outdir / "lib64" / "libservice-connectivity.so"
             if res.returncode in (0, 1) and cand.exists():
                 lib = cand.read_bytes()
-        except Exception as e:
-            logger.warn(f"  [!] Could not extract libservice-connectivity.so from APEX: {e}")
-        finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
 
-    if lib is None:
-        fallback = bin_dir / "tethering_libs" / "libservice-connectivity.so"
-        if fallback.exists():
-            lib = fallback.read_bytes()
-    if lib is None:
-        logger.warn("  [!] Ringbuf shim: libservice-connectivity.so unavailable; skipping")
-        return None
-
-    build_id = elf_build_id(lib)
-    if build_id != RINGBUF_SHIM_BUILD_ID:
-        logger.warn(f"  [!] Ringbuf shim: unexpected BuildId {build_id} "
-                    f"(expected {RINGBUF_SHIM_BUILD_ID}); skipping")
-        return None
-    off = RINGBUF_SHIM_OFFSET
-    if lib[off:off + len(RINGBUF_SHIM_ORIG)] not in (RINGBUF_SHIM_ORIG, RINGBUF_SHIM_PATCH):
-        logger.warn("  [!] Ringbuf shim: unexpected bytes at patch offset; skipping")
-        return None
-    patched = bytearray(lib)
-    patched[off:off + len(RINGBUF_SHIM_PATCH)] = RINGBUF_SHIM_PATCH
-
-    extra_patches = (
-        (RINGBUF_LOOPBACK_BRANCH_OFFSET, RINGBUF_LOOPBACK_BRANCH_ORIG,
-         RINGBUF_LOOPBACK_BRANCH_PATCH, "loopback error branch"),
-        (RINGBUF_LOOPBACK_START_OFFSET, RINGBUF_LOOPBACK_START_ORIG,
-         RINGBUF_LOOPBACK_START_PATCH, "loopback Start()"),
-        (RINGBUF_CLAT_SPAWN_OFFSET, RINGBUF_CLAT_SPAWN_ORIG,
-         RINGBUF_CLAT_SPAWN_PATCH, "ClatCoordinator posix_spawnattr_setflags"),
-        (RINGBUF_CLAT_ABORT_OFFSET, RINGBUF_CLAT_ABORT_ORIG,
-         RINGBUF_CLAT_ABORT_PATCH, "ClatCoordinator mode check abort branch"),
-    )
-    for eoff, eorig, epatch, label in extra_patches:
-        if patched[eoff:eoff + len(eorig)] not in (eorig, epatch):
-            logger.warn(f"  [!] Ringbuf shim: unexpected bytes at {label}; skipping")
+        if lib is None:
+            fallback = Path(bin_dir) / "tethering_libs" / "libservice-connectivity.so"
+            if fallback.exists():
+                lib = fallback.read_bytes()
+        if lib is None:
+            logger.warn("  [!] Ringbuf shim: libservice-connectivity.so unavailable; skipping")
             return None
-        patched[eoff:eoff + len(epatch)] = epatch
-    return bytes(patched)
+
+        work_so = tmpdir / "libservice-connectivity.so"
+        work_so.write_bytes(lib)
+        syms = _get_elf_symbols(work_so)
+        patched = bytearray(lib)
+        patches_applied = 0
+
+        # 1. Replace getRingbufFd fcntl(F_DUPFD_CLOEXEC) sequence with inline eventfd2(0, EFD_CLOEXEC)
+        get_fd_sig = bytes.fromhex("001840b9c1808052e2031f2a")
+        fd_pos = patched.find(get_fd_sig)
+        if fd_pos >= 4 and fd_pos + 16 <= len(patched):
+            prev_i = struct.unpack_from("<I", patched, fd_pos - 4)[0]
+            next_i = struct.unpack_from("<I", patched, fd_pos + 12)[0]
+            if (prev_i >> 26) == 0x25 and (next_i >> 26) == 0x25:
+                struct.pack_into("<5I", patched, fd_pos - 4,
+                                 0x52800000, 0x52A00101, 0xD2800268, 0xD4000001, 0xD503201F)
+                patches_applied += 1
+                logger.success(f"  [-] Ringbuf shim: patched getRingbufFd -> eventfd2 at {hex(fd_pos - 4)}")
+
+        # 2. Stub LoopbackEventHandler::Start() -> return 1 (true)
+        vma_loop_start = syms.get("_ZN7android3net12eventpolling20LoopbackEventHandler5StartEv")
+        if vma_loop_start:
+            off_ls = elf_vma_to_offset(patched, vma_loop_start)
+            if off_ls is not None and off_ls + 8 <= len(patched):
+                struct.pack_into("<2I", patched, off_ls, 0x52800020, RET_ARM64)
+                patches_applied += 1
+                logger.success(f"  [-] Ringbuf shim: stubbed LoopbackEventHandler::Start() at {hex(off_ls)}")
+
+        # 3. Disable abort() cbnz w8 branches in GetPoller() and GetRingbuf()
+        for sym_name in (
+            "_ZN7android3net12eventpolling20LoopbackEventHandler9GetPollerEv",
+            "_ZN7android3net12eventpolling20LocalNetEventHandler10GetRingbufEv",
+        ):
+            svma, evma = _get_func_span(work_so, sym_name)
+            if svma is None:
+                continue
+            soff = elf_vma_to_offset(patched, svma)
+            if soff is None:
+                continue
+            scan_end = min(soff + max(evma - svma, 0x200), len(patched) - 12)
+            for cur in range(soff, scan_end, 4):
+                w0, w1, w2 = struct.unpack_from("<3I", patched, cur)
+                if (w0 >> 26) == 0x25 and (w1 & 0xFFE0001F) in (0xB9400008, 0xB8400008) and (w2 & 0xFF00001F) == 0x35000008:
+                    patched[cur + 8:cur + 12] = NOP_ARM64
+                    patches_applied += 1
+                    logger.success(f"  [-] Ringbuf shim: nop'd ringbuf abort branch in {sym_name.split('20')[-1]} at {hex(cur + 8)}")
+                    break
+
+        # 4. ClatCoordinator: strip 0x100 from posix_spawnattr_setflags (0x140 -> 0x40) & nop mode check abort
+        spawn_pos = patched.find(bytes.fromhex("01288052"))
+        if spawn_pos != -1 and spawn_pos + 8 <= len(patched):
+            nxt = struct.unpack_from("<I", patched, spawn_pos + 4)[0]
+            if (nxt >> 26) == 0x25:
+                patched[spawn_pos:spawn_pos + 4] = bytes.fromhex("01088052")
+                patches_applied += 1
+                logger.success(f"  [-] Ringbuf shim: patched ClatCoordinator posix_spawn flags at {hex(spawn_pos)}")
+
+        clat_vma, clat_end = _get_func_span(work_so, "_ZN7android56register_com_android_server_connectivity_ClatCoordinatorEP7_JNIEnv")
+        if clat_vma is not None:
+            coff = elf_vma_to_offset(patched, clat_vma)
+            if coff is not None:
+                scan_end = min(coff + 0x400, len(patched) - 8)
+                for cur in range(coff, scan_end, 4):
+                    w0, w1 = struct.unpack_from("<2I", patched, cur)
+                    if w0 == 0x7100051F and (w1 & 0xFF00001F) == 0x54000000:  # cmp w8, #1; b.eq ...
+                        patched[cur + 4:cur + 8] = NOP_ARM64
+                        patches_applied += 1
+                        logger.success(f"  [-] Ringbuf shim: nop'd ClatCoordinator mode check at {hex(cur + 4)}")
+                        break
+
+        if patches_applied == 0:
+            logger.warn("  [!] Ringbuf shim: no dynamic patch sites matched; skipping")
+            return None
+        return bytes(patched)
+    except Exception as e:
+        logger.warn(f"  [!] Could not build dynamic ringbuf shim: {e}")
+        return None
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 def apply(context):
@@ -273,27 +460,28 @@ def apply(context):
         )
         logger.success("  [-] Patched netbpfload.rc: Configured bpfloader with valid header, trigger, tethering DAC fix, and bpf.progs_loaded prop")
 
-    # Patch libmeminfo.so static constructor anti-tamper abort and GPU BPF usage aborts
+    # Dynamic Pixel Android 17 Linux 5.4 binary compatibility patches
+    patch_init_selinux_permissive(sys_root / "system/bin/init", logger)
+    patch_bionic_libc_54_compat(sys_root / "system/lib64/bootstrap/libc.so", logger)
+    patch_bionic_libc_54_compat(sys_root / "system/lib64/libc.so", logger)
+    patch_netd_54_compat(sys_root / "system/bin/netd", logger)
+
+    # Patch libmeminfo.so syscall@plt (bpf) and GPU BPF usage readers on Linux 5.4 kernel
     for meminfo_path in [sys_root / "system/lib64/libmeminfo.so", sys_root / "system/lib/libmeminfo.so"]:
         if meminfo_path.exists():
             with open(meminfo_path, "rb") as f:
                 so_bytes = bytearray(f.read())
-            # In 64-bit: offset 0x1ef64: 8c 00 00 54 -> 01 00 00 14 (b.gt -> b +4)
-            target_seq = b"\x8c\x00\x00\x54"
-            pos = so_bytes.find(target_seq)
-            if pos != -1:
-                so_bytes[pos:pos+4] = b"\x01\x00\x00\x14"
-                logger.success(f"  [-] Patched {meminfo_path.name} to bypass netbpf anti-tamper abort check")
 
-            # Patch ReadPerProcessGpuMem, ReadProcessGpuUsageKb, and ReadGpuTotalUsageKb to safely return 0 on Linux 5.4 kernel
             try:
-                nm_out = subprocess.check_output(["nm", "-gD", str(meminfo_path)], text=True)
-                syms = {}
-                for line in nm_out.splitlines():
-                    parts = line.split()
-                    if len(parts) >= 3:
-                        syms[parts[2]] = int(parts[0], 16)
+                syms = _get_elf_symbols(meminfo_path)
                 if "lib64" in str(meminfo_path):
+                    plt_syscall = _get_plt_entry_vma(meminfo_path, "syscall")
+                    if plt_syscall:
+                        off_sc = elf_vma_to_offset(so_bytes, plt_syscall)
+                        if off_sc and off_sc + 16 <= len(so_bytes):
+                            struct.pack_into("<4I", so_bytes, off_sc, 0x92800000, RET_ARM64, 0xD503201F, 0xD503201F)
+                            logger.success(f"  [-] Stubbed {meminfo_path.name} syscall@plt (bpf) -> -1 at {hex(off_sc)}")
+
                     # ReadPerProcessGpuMem(out): mov w0, #0; ret
                     vma_per = syms.get("_ZN7android7meminfo20ReadPerProcessGpuMemEPNSt3__113unordered_mapIjmNS1_4hashIjEENS1_8equal_toIjEENS1_9allocatorINS1_4pairIKjmEEEEEE")
                     if vma_per:
@@ -314,19 +502,16 @@ def apply(context):
                             so_bytes[off_tot:off_tot+16] = bytes.fromhex("400000b41f0000f9000080d2c0035fd6")
                 else:
                     # 32-bit ARM Thumb-2
-                    # ReadPerProcessGpuMem(out): movs r0, #0; bx lr
                     vma_per = syms.get("_ZN7android7meminfo20ReadPerProcessGpuMemEPNSt3__113unordered_mapIjyNS1_4hashIjEENS1_8equal_toIjEENS1_9allocatorINS1_4pairIKjyEEEEEE")
                     if vma_per:
                         off_per = elf_vma_to_offset(so_bytes, vma_per)
                         if off_per and off_per + 4 <= len(so_bytes):
                             so_bytes[off_per:off_per+4] = bytes.fromhex("00207047")
-                    # ReadProcessGpuUsageKb(pid, gpu_id, out): cbz r2, +4; movs r3, #0; str r3, [r2]; str r3, [r2, #4]; movs r0, #0; bx lr
                     vma_proc = syms.get("_ZN7android7meminfo21ReadProcessGpuUsageKbEjjPy")
                     if vma_proc:
                         off_proc = elf_vma_to_offset(so_bytes, vma_proc)
                         if off_proc and off_proc + 12 <= len(so_bytes):
                             so_bytes[off_proc:off_proc+12] = bytes.fromhex("12b100231360536000207047")
-                    # ReadGpuTotalUsageKb(out): cbz r0, +4; movs r3, #0; str r3, [r0]; str r3, [r0, #4]; movs r0, #0; bx lr
                     vma_tot = syms.get("_ZN7android7meminfo19ReadGpuTotalUsageKbEPy")
                     if vma_tot:
                         off_tot = elf_vma_to_offset(so_bytes, vma_tot)
@@ -579,7 +764,9 @@ rt_tgsigqueueinfo: 1
     # =========================================================================
     (sys_root / "system/etc/init/neva_connectivity.rc").unlink(missing_ok=True)
     (sys_root / "system/lib64/libservice-connectivity.so").unlink(missing_ok=True)
-    tethering_capex = sys_root / "system/apex/com.google.android.tethering_compressed.apex"
+    tethering_capex = sys_root / "system/apex/com.google.android.tethering.apex"
+    if not tethering_capex.exists():
+        tethering_capex = sys_root / "system/apex/com.google.android.tethering_compressed.apex"
     shim_lib = build_ringbuf_shim_lib(tethering_capex, bin_dir, logger)
     if shim_lib is not None:
         shim_src_disk = sys_root / "system/lib64/libneva-ringbuf-shim.so"
@@ -960,23 +1147,24 @@ rt_tgsigqueueinfo: 1
     # =========================================================================
     # 10. Zygote Next Capability Compat Shim
     # =========================================================================
-    zygote_next_rc = sys_root / "system/etc/init/zygote_next.rc"
     compat_lib_src = base_dir / "assets" / "zygote_cap_compat" / "libzygote_cap_compat.so"
     compat_lib_dst = sys_root / "system/lib64" / "libzygote_cap_compat.so"
-    if zygote_next_rc.exists() and compat_lib_src.exists():
-        compat_lib_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(compat_lib_src, compat_lib_dst)
-        compat_lib_dst.chmod(0o644)
-        rc_text = zygote_next_rc.read_text(encoding="utf-8", errors="ignore")
-        if "libzygote_cap_compat.so" not in rc_text:
-            rc_text = rc_text.replace(
-                "    socket zygote_next seqpacket 660 root system\n",
-                "    socket zygote_next seqpacket 660 root system\n"
-                "    setenv LD_PRELOAD /system/lib64/libzygote_cap_compat.so\n",
-                1,
-            )
-            zygote_next_rc.write_text(rc_text, encoding="utf-8")
-            logger.success("  [-] Installed zygote_next kernel capability compat shim")
+    for zn_name in ("zygote_next64.rc", "zygote_next.rc"):
+        zygote_next_rc = sys_root / "system/etc/init" / zn_name
+        if zygote_next_rc.exists() and compat_lib_src.exists():
+            compat_lib_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(compat_lib_src, compat_lib_dst)
+            compat_lib_dst.chmod(0o644)
+            rc_text = zygote_next_rc.read_text(encoding="utf-8", errors="ignore")
+            if "libzygote_cap_compat.so" not in rc_text:
+                rc_text = rc_text.replace(
+                    "    socket zygote_next seqpacket 660 root system\n",
+                    "    socket zygote_next seqpacket 660 root system\n"
+                    "    setenv LD_PRELOAD /system/lib64/libzygote_cap_compat.so\n",
+                    1,
+                )
+                zygote_next_rc.write_text(rc_text, encoding="utf-8")
+                logger.success(f"  [-] Installed {zn_name} kernel capability compat shim")
 
     # =========================================================================
     # 11. macOS Artifact Sanitization
