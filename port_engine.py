@@ -2,7 +2,7 @@
 """
 Android 17 Pixel ROM Porting Engine
 Target: Samsung Galaxy Z Fold 3 (SM-F926B / q2q)
-Donor : Google Pixel 9 Pro Fold (comet) - Android 17
+Donor : Google Pixel Fold (felix) - Android 17
 
 Features:
 - Stream-based extraction from input ZIP without massive disk temporary files
@@ -267,8 +267,10 @@ class PortEngine:
         donor_zip = None
 
         target_model = self.config["target_device"]["model"]
+        donor_name = self.config["donor_device"].get("name", "Pixel")
         donor_model = self.config["donor_device"]["model"]
         donor_codename = self.config["donor_device"].get("codename", donor_model)
+        donor_fallback = None
 
         for z in zip_files:
             z_str = z.name.upper()
@@ -278,11 +280,13 @@ class PortEngine:
             elif (
                 donor_model.replace("-", "").upper() in z_str
                 or donor_codename.upper() in z_str
-                or "COMET" in z_str
-                or "CP4A" in z_str
-                or "FACTORY" in z_str
             ):
                 donor_zip = resolved
+            elif "CP4A" in z_str or "FACTORY" in z_str:
+                donor_fallback = resolved
+
+        if not donor_zip:
+            donor_zip = donor_fallback
 
         if not target_zip:
             Logger.error(f"Target firmware ({target_model}) not found in {INPUT_DIR}")
@@ -292,7 +296,7 @@ class PortEngine:
             sys.exit(1)
 
         Logger.success(f"Target Firmware (Fold 3): {target_zip} ({target_zip.stat().st_size / (1024**3):.2f} GB)")
-        Logger.success(f"Donor  Firmware (Pixel 9 Pro Fold): {donor_zip} ({donor_zip.stat().st_size / (1024**3):.2f} GB)")
+        Logger.success(f"Donor  Firmware ({donor_name}): {donor_zip} ({donor_zip.stat().st_size / (1024**3):.2f} GB)")
 
         self.target_zip = target_zip
         self.donor_zip = donor_zip
