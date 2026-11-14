@@ -38,12 +38,17 @@ def _dex_uleb128(data, off):
     return res, off
 
 
+def _dex_is_v41_container(data, header_off=0):
+    return data[header_off:header_off + 8] == b"dex\n041\x00"
+
+
 def _dex_read_strings(data, header_off=0):
+    base_off = 0 if _dex_is_v41_container(data, header_off) else header_off
     string_ids_size, string_ids_off = struct.unpack_from("<II", data, header_off + 56)
     strings = []
     for i in range(string_ids_size):
-        str_data_off = struct.unpack_from("<I", data, header_off + string_ids_off + i * 4)[0]
-        _, off = _dex_uleb128(data, header_off + str_data_off)
+        str_data_off = struct.unpack_from("<I", data, base_off + string_ids_off + i * 4)[0]
+        _, off = _dex_uleb128(data, base_off + str_data_off)
         end = data.find(b"\x00", off)
         strings.append(data[off:end].decode("utf-8", "ignore"))
     return strings
@@ -65,8 +70,10 @@ def _dex_container_headers(data):
     return headers
 
 
-def _dex_find_code_items(data, header_off, target_class, target_method):
-    strings = _dex_read_strings(data, header_off)
+def _dex_find_code_items(data, header_off, target_class, target_method, strings=None):
+    base_off = 0 if _dex_is_v41_container(data, header_off) else header_off
+    if strings is None:
+        strings = _dex_read_strings(data, header_off)
     str_idx = {s: i for i, s in enumerate(strings)}
     if target_class not in str_idx or target_method not in str_idx:
         return []
@@ -76,7 +83,7 @@ def _dex_find_code_items(data, header_off, target_class, target_method):
     type_ids_size, type_ids_off = struct.unpack_from("<II", data, header_off + 64)
     target_type_idx = None
     for i in range(type_ids_size):
-        if struct.unpack_from("<I", data, header_off + type_ids_off + i * 4)[0] == class_str_idx:
+        if struct.unpack_from("<I", data, base_off + type_ids_off + i * 4)[0] == class_str_idx:
             target_type_idx = i
             break
     if target_type_idx is None:
@@ -85,7 +92,7 @@ def _dex_find_code_items(data, header_off, target_class, target_method):
     method_ids_size, method_ids_off = struct.unpack_from("<II", data, header_off + 88)
     matching_method_indices = set()
     for i in range(method_ids_size):
-        cls_idx, _, name_idx = struct.unpack_from("<HHI", data, header_off + method_ids_off + i * 8)
+        cls_idx, _, name_idx = struct.unpack_from("<HHI", data, base_off + method_ids_off + i * 8)
         if cls_idx == target_type_idx and name_idx == method_str_idx:
             matching_method_indices.add(i)
     if not matching_method_indices:
@@ -94,10 +101,10 @@ def _dex_find_code_items(data, header_off, target_class, target_method):
     class_defs_size, class_defs_off = struct.unpack_from("<II", data, header_off + 96)
     results = []
     for i in range(class_defs_size):
-        c_idx, _, _, _, _, _, class_data_off, _ = struct.unpack_from("<IIIIIIII", data, header_off + class_defs_off + i * 32)
+        c_idx, _, _, _, _, _, class_data_off, _ = struct.unpack_from("<IIIIIIII", data, base_off + class_defs_off + i * 32)
         if c_idx != target_type_idx or class_data_off == 0:
             continue
-        p = header_off + class_data_off
+        p = base_off + class_data_off
         if p >= len(data):
             continue
         static_fields_size, p = _dex_uleb128(data, p)
@@ -119,8 +126,17 @@ def _dex_find_code_items(data, header_off, target_class, target_method):
                 _, p = _dex_uleb128(data, p)
                 code_off, p = _dex_uleb128(data, p)
                 if cur_method_idx in matching_method_indices and code_off != 0:
-                    results.append((cur_method_idx, header_off + code_off))
+                    results.append((cur_method_idx, base_off + code_off))
     return results
+
+
+def _dex_method_name(data, header_off, method_idx, strings):
+    base_off = 0 if _dex_is_v41_container(data, header_off) else header_off
+    method_ids_size, method_ids_off = struct.unpack_from("<II", data, header_off + 88)
+    if method_idx >= method_ids_size:
+        return ""
+    _, _, name_idx = struct.unpack_from("<HHI", data, base_off + method_ids_off + method_idx * 8)
+    return strings[name_idx] if name_idx < len(strings) else ""
 
 
 def _dex_bypass_app_zygote(dex):
@@ -131,13 +147,24 @@ def _dex_bypass_app_zygote(dex):
 
     sites = 0
     already = 0
+    seen_code_offs = set()
+    shared_strings = None
     for header_off, _file_size in headers:
+        if _dex_is_v41_container(data, header_off):
+            if shared_strings is None:
+                shared_strings = _dex_read_strings(data, header_off)
+            strings = shared_strings
+        else:
+            strings = _dex_read_strings(data, header_off)
+
         for _, code_off in _dex_find_code_items(
             data, header_off,
-            "Lcom/android/server/am/ProcessList;", "startProcess"
+            "Lcom/android/server/am/ProcessList;", "startProcess",
+            strings=strings,
         ):
-            if code_off + 16 > len(data):
+            if code_off in seen_code_offs or code_off + 16 > len(data):
                 continue
+            seen_code_offs.add(code_off)
             registers, ins, outs, tries, debug_off, insns_size = struct.unpack_from(
                 "<HHHHII", data, code_off
             )
@@ -145,9 +172,29 @@ def _dex_bypass_app_zygote(dex):
             if base + insns_size * 2 > len(data):
                 continue
             insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
+            mutated = False
             for i, unit in enumerate(insns):
                 offset = struct.unpack("<h", struct.pack("<H", insns[i + 1]))[0] if i + 1 < insns_size else 0
                 target = i + offset
+                # Pixel 17 / AOSP: invoke-virtual(/range) HostingRecord.usesAppZygote -> move-result vA -> if-eqz vA, +offset (-> after goto)
+                if (
+                    i >= 4
+                    and (insns[i - 4] & 0xFF) in (0x6E, 0x74)
+                    and (insns[i - 1] & 0xFF) == 0x0A
+                    and offset > 0
+                    and 0 < target < insns_size - 1
+                    and (insns[target - 1] & 0xFF) in (0x28, 0x29)
+                    and _dex_method_name(data, header_off, insns[i - 3], strings) == "usesAppZygote"
+                ):
+                    if (unit & 0xFF) == 0x38 and (unit >> 8) == (insns[i - 1] >> 8):
+                        insns[i] = 0x0029  # goto/16 :target
+                        sites += 1
+                        mutated = True
+                        continue
+                    if unit == 0x0029:
+                        already += 1
+                        continue
+                # Legacy OneUI fallback pattern
                 if unit == 0x1238 and 0 <= target < insns_size - 1:
                     is_normal_path = (
                         insns[target] == 0x1202 and insns[target + 1] == 0x0009
@@ -158,11 +205,12 @@ def _dex_bypass_app_zygote(dex):
                     if is_normal_path and is_source:
                         insns[i] = 0x0029              # goto/16 :target
                         sites += 1
+                        mutated = True
                 elif unit == 0x0029 and 0 <= target < insns_size - 1:
                     if (insns[target] == 0x1202 and insns[target + 1] == 0x0009
                             and i >= 2 and insns[i - 2] == 0x1202 and insns[i - 1] == 0x0001):
                         already += 1
-            if sites:
+            if mutated:
                 struct.pack_into(f"<{insns_size}H", data, base, *insns)
 
     if not (sites or already):
@@ -236,13 +284,20 @@ def patch_framework_remote_display_safeguard(sys_root, logger):
         headers = _dex_container_headers(dex)
         sites = 0
         already = 0
+        shared_strings = None
         for h_off, h_sz in headers:
-            for m_idx, code_off in _dex_find_code_items(dex, h_off, "Landroid/media/RemoteDisplay;", "startListening"):
+            if _dex_is_v41_container(dex, h_off):
+                if shared_strings is None:
+                    shared_strings = _dex_read_strings(dex, h_off)
+                strings = shared_strings
+            else:
+                strings = None
+            for m_idx, code_off in _dex_find_code_items(dex, h_off, "Landroid/media/RemoteDisplay;", "startListening", strings=strings):
                 base = code_off + 16
                 unit = struct.unpack_from("<H", dex, base + 24)[0]
                 if (unit & 0xff) == 0x38:
                     offset = struct.unpack_from("<H", dex, base + 26)[0]
-                    if offset == 0x000a:
+                    if offset in (0x000a, 0x000b):
                         struct.pack_into("<HH", dex, base + 24, 0x0000, 0x0000)
                         sites += 1
                 elif unit == 0x0000 and struct.unpack_from("<H", dex, base + 26)[0] == 0x0000:
@@ -542,11 +597,15 @@ def apply(context):
     patch_services_app_zygote_bypass(sys_root, logger)
 
     # 6. SELinux CIL & contexts fixes
-    for cil_30_cand in [
+    mapping_cands = [
         sys_root / "system_ext/etc/selinux/mapping/30.0.cil",
+        sys_root / "system_ext/etc/selinux/mapping/30.0.compat.cil",
         sys_root / "system/etc/selinux/mapping/30.0.cil",
+        sys_root / "system/etc/selinux/mapping/30.0.compat.cil",
         prod_root / "etc/selinux/mapping/30.0.cil",
-    ]:
+        prod_root / "etc/selinux/mapping/30.0.compat.cil",
+    ]
+    for cil_30_cand in [p for p in mapping_cands if p.name == "30.0.cil"]:
         if cil_30_cand.exists():
             with open(cil_30_cand, "r", encoding="utf-8") as f:
                 cil_text = f.read()
@@ -554,6 +613,62 @@ def apply(context):
                 cil_text = "(typeattribute vendor_smcinvoke_device_30_0)\n" + cil_text
                 with open(cil_30_cand, "w", encoding="utf-8") as f:
                     f.write(cil_text)
+
+    # Prune unresolved OneUI/deprecated type references in preserved 30.0 mapping CILs
+    declared_cil_syms = set()
+    sepolicy_sources = [
+        sys_root / "system/etc/selinux/plat_sepolicy.cil",
+        sys_root / "system_ext/etc/selinux/system_ext_sepolicy.cil",
+        prod_root / "etc/selinux/product_sepolicy.cil",
+        vendor_root / "etc/selinux/vendor_sepolicy.cil",
+        vendor_root / "etc/selinux/plat_pub_versioned.cil",
+        odm_root / "etc/selinux/odm_sepolicy.cil",
+    ] + mapping_cands
+    for sp in sepolicy_sources:
+        if sp.exists():
+            sp_txt = sp.read_text(encoding="utf-8", errors="ignore")
+            declared_cil_syms.update(re.findall(r'\((?:type|typeattribute|typealias)\s+([^\s)]+)', sp_txt))
+            declared_cil_syms.update(re.findall(r'\(roletype\s+[^\s)]+\s+([^\s)]+)', sp_txt))
+
+    pruned_cil_count = 0
+    for map_cil in mapping_cands:
+        if not map_cil.exists():
+            continue
+        orig_lines = map_cil.read_text(encoding="utf-8", errors="ignore").splitlines()
+        out_lines = []
+        changed_cil = False
+        for line in orig_lines:
+            s = line.strip()
+            m_set = re.match(r'^\(typeattributeset\s+([^\s()]+)\s+\(([^()]+)\)\)$', s)
+            if m_set:
+                attr, members = m_set.group(1), m_set.group(2).split()
+                kept = [x for x in members if x in declared_cil_syms or x in ("and", "or", "not", "all")]
+                if not kept:
+                    pruned_cil_count += 1
+                    changed_cil = True
+                    continue
+                if len(kept) != len(members):
+                    line = f"(typeattributeset {attr} ({' '.join(kept)}))"
+                    pruned_cil_count += 1
+                    changed_cil = True
+            else:
+                m_exp = re.match(r'^\(expandtypeattribute\s+\(([^()]+)\)\s+([^\s)]+)\)$', s)
+                if m_exp:
+                    attrs = m_exp.group(1).split()
+                    kept = [x for x in attrs if x in declared_cil_syms]
+                    if not kept:
+                        pruned_cil_count += 1
+                        changed_cil = True
+                        continue
+                    if len(kept) != len(attrs):
+                        line = f"(expandtypeattribute ({' '.join(kept)}) {m_exp.group(2)})"
+                        pruned_cil_count += 1
+                        changed_cil = True
+            out_lines.append(line)
+        if changed_cil:
+            map_cil.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    if pruned_cil_count:
+        logger.success(f"  [-] Pruned {pruned_cil_count} unresolved 30.0 CIL mapping statements for secilc compatibility")
 
     for precomp in odm_root.glob("etc/selinux/precompiled_sepolicy*"):
         precomp.unlink(missing_ok=True)
