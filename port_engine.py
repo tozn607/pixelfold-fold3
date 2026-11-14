@@ -16,6 +16,7 @@ Features:
 
 import os
 import sys
+import io
 import json
 import time
 import datetime
@@ -50,6 +51,46 @@ SIMG2IMG_BIN = BIN_DIR / "simg2img"
 IMG2SIMG_BIN = BIN_DIR / "img2simg"
 LZ4_BIN = shutil.which("lz4") or BIN_DIR / "lz4"
 SEVENZIP_BIN = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+
+
+def resolve_macos_alias(path: Path) -> Path:
+    """Resolve macOS Finder alias bookmarks (starting with 'book\\x00\\x00\\x00\\x00') to their real target Path."""
+    try:
+        if not path.is_file() or path.stat().st_size > 1024 * 1024:
+            return path
+        with open(path, "rb") as f:
+            magic = f.read(8)
+        if magic != b"book\x00\x00\x00\x00":
+            return path
+    except OSError:
+        return path
+
+    try:
+        res = subprocess.run(
+            [
+                "osascript",
+                "-e", "on run argv",
+                "-e", 'tell application "Finder" to get POSIX path of (original item of (POSIX file (item 1 of argv) as alias) as alias)',
+                "-e", "end run",
+                str(path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode == 0:
+            resolved = Path(res.stdout.strip())
+            if resolved.exists():
+                return resolved
+    except Exception:
+        pass
+
+    fallback = Path("/Volumes/AndroidKitchen/neva-working/input") / path.name
+    if fallback.exists():
+        return fallback
+
+    return path
 
 
 class Logger:
@@ -217,7 +258,7 @@ class PortEngine:
 
     def find_firmwares(self):
         Logger.header("STAGE 1: LOCATING INPUT FIRMWARES")
-        zip_files = list(INPUT_DIR.glob("*.zip"))
+        zip_files = sorted(INPUT_DIR.glob("*.zip"))
         if not zip_files:
             Logger.error(f"No .zip firmware files found in {INPUT_DIR}")
             sys.exit(1)
@@ -227,13 +268,21 @@ class PortEngine:
 
         target_model = self.config["target_device"]["model"]
         donor_model = self.config["donor_device"]["model"]
+        donor_codename = self.config["donor_device"].get("codename", donor_model)
 
         for z in zip_files:
             z_str = z.name.upper()
-            if target_model.replace("-", "") in z_str or "F926" in z_str:
-                target_zip = z
-            elif donor_model.replace("-", "") in z_str or "F946" in z_str:
-                donor_zip = z
+            resolved = resolve_macos_alias(z)
+            if target_model.replace("-", "").upper() in z_str or "F926" in z_str:
+                target_zip = resolved
+            elif (
+                donor_model.replace("-", "").upper() in z_str
+                or donor_codename.upper() in z_str
+                or "COMET" in z_str
+                or "CP4A" in z_str
+                or "FACTORY" in z_str
+            ):
+                donor_zip = resolved
 
         if not target_zip:
             Logger.error(f"Target firmware ({target_model}) not found in {INPUT_DIR}")
@@ -242,8 +291,8 @@ class PortEngine:
             Logger.error(f"Donor firmware ({donor_model}) not found in {INPUT_DIR}")
             sys.exit(1)
 
-        Logger.success(f"Target Firmware (Fold 3): {target_zip.name} ({target_zip.stat().st_size / (1024**3):.2f} GB)")
-        Logger.success(f"Donor  Firmware (Fold 5): {donor_zip.name} ({donor_zip.stat().st_size / (1024**3):.2f} GB)")
+        Logger.success(f"Target Firmware (Fold 3): {target_zip} ({target_zip.stat().st_size / (1024**3):.2f} GB)")
+        Logger.success(f"Donor  Firmware (Pixel 9 Pro Fold): {donor_zip} ({donor_zip.stat().st_size / (1024**3):.2f} GB)")
 
         self.target_zip = target_zip
         self.donor_zip = donor_zip
@@ -291,13 +340,39 @@ class PortEngine:
         sz_gb = out_super_path.stat().st_size / (1024**3)
         Logger.success(f"Extracted {out_super_path.name} ({sz_gb:.2f} GB) in {time.time() - t0:.1f}s")
 
+    def _has_fold3_preserve(self):
+        preserve_dir = self.target_part_dir / "fold3_preserve"
+        required = [
+            preserve_dir / "system_ext/apex/com.android.vndk.v30.apex",
+            preserve_dir / "system/etc/selinux/mapping/30.0.cil",
+            preserve_dir / "lib32_runtime/system/bin/bootstrap/linker",
+        ]
+        return all(p.exists() or p.is_symlink() for p in required)
+
+    @staticmethod
+    def _copy_entry(src: Path, dst: Path):
+        """Copy file, symlink, or directory cleanly to dst, preserving symlinks."""
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_symlink():
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            os.symlink(os.readlink(src), dst)
+        elif src.is_dir():
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            shutil.copy2(src, dst)
+
     def preserve_fold3_hardware_files(self, sys_img, prod_img):
         preserve_dir = self.target_part_dir / "fold3_preserve"
-        if (preserve_dir / "system_ext/apex/com.android.vndk.v30.apex").exists() and (preserve_dir / "system/etc/selinux/mapping/30.0.cil").exists():
-            Logger.info("Fold 3 hardware & VNDK v30 files already preserved.")
+        if self._has_fold3_preserve():
+            Logger.info("Fold 3 hardware, VNDK v30, and 32-bit runtime files already preserved.")
             return
 
-        Logger.info("Extracting essential Fold 3 hardware files (VNDK v30 APEX, RRO overlay, Camera data, HAL libs)...")
+        Logger.info("Extracting essential Fold 3 hardware & 32-bit runtime files (VNDK v30, RRO, Camera, HAL libs, linker32)...")
         tmp_f3 = WORK_DIR / "tmp_fold3_extract"
         if tmp_f3.exists():
             shutil.rmtree(tmp_f3, ignore_errors=True)
@@ -316,30 +391,21 @@ class PortEngine:
         vndk30 = f3_sys / "system_ext/apex/com.android.vndk.v30.apex"
         if vndk30.exists():
             dst = preserve_dir / "system_ext/apex/com.android.vndk.v30.apex"
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(vndk30, dst)
+            self._copy_entry(vndk30, dst)
             Logger.success(f"Preserved Fold 3 VNDK v30 APEX ({dst.stat().st_size / (1024**2):.1f} MB)")
 
         # 2. Fold 3 Product Hardware Overlay (display cutout, brightness curves, hinge sensors)
         rro = f3_prod / "overlay/framework-res__q2qxxx__auto_generated_rro_product.apk"
         if rro.exists():
             dst = preserve_dir / "product/overlay" / rro.name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(rro, dst)
+            self._copy_entry(rro, dst)
             Logger.success(f"Preserved Fold 3 RRO overlay: {rro.name}")
 
         # 3. Fold 3 Camera Feature XML, UDC (Under Display Camera) & Portrait data
         for item in ["cameradata/camera-feature.xml", "cameradata/aremoji-feature.xml", "cameradata/udc_data", "cameradata/portrait_data"]:
             src = f3_sys / item
             if src.exists():
-                dst = preserve_dir / "system" / item
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if src.is_dir():
-                    if dst.exists():
-                        shutil.rmtree(dst)
-                    shutil.copytree(src, dst, symlinks=True)
-                else:
-                    shutil.copy2(src, dst)
+                self._copy_entry(src, preserve_dir / "system" / item)
 
         # 4. Fold 3 Boot Animation (.qmg files for main and cover display)
         media_src = f3_sys / "media"
@@ -347,18 +413,15 @@ class PortEngine:
             media_dst = preserve_dir / "system/media"
             media_dst.mkdir(parents=True, exist_ok=True)
             for qmg in media_src.glob("*.qmg"):
-                shutil.copy2(qmg, media_dst / qmg.name)
+                self._copy_entry(qmg, media_dst / qmg.name)
                 Logger.success(f"Preserved Fold 3 boot animation: {qmg.name}")
 
         # 5. Snapdragon 888 (SM8350) Adreno 660 GameDriver
         gd = f3_sys / "priv-app/GameDriver-SM8350"
         if gd.exists():
-            dst = preserve_dir / "system/priv-app/GameDriver-SM8350"
-            if dst.exists():
-                shutil.rmtree(dst)
-            shutil.copytree(gd, dst, symlinks=True)
+            self._copy_entry(gd, preserve_dir / "system/priv-app/GameDriver-SM8350")
 
-        # 5. Fold 3 Hardware/HIDL/UDC/NFC/Sensor Shared Libraries
+        # 6. Fold 3 Hardware/HIDL/UDC/NFC/Sensor Shared Libraries
         lib_prefixes = (
             "libUnderDisplayCamera",
             "libnfc_nxpsn",
@@ -385,26 +448,47 @@ class PortEngine:
             if s_dir.exists():
                 for f in s_dir.iterdir():
                     if f.name.endswith(".so") and f.name.startswith(lib_prefixes):
-                        dst = preserve_dir / "system" / sub / f.name
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(f, dst, follow_symlinks=False)
+                        self._copy_entry(f, preserve_dir / "system" / sub / f.name)
             se_dir = f3_sys / "system_ext" / sub
             if se_dir.exists():
                 for f in se_dir.iterdir():
                     if f.name.endswith(".so") and f.name.startswith(lib_prefixes):
-                        dst = preserve_dir / "system_ext" / sub / f.name
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(f, dst, follow_symlinks=False)
+                        self._copy_entry(f, preserve_dir / "system_ext" / sub / f.name)
 
-        # 6. Treble 30.0 SELinux Mapping Files (Android 17 dropped 30.0; required for Fold 3 vendor)
+        # 7. Treble 30.0 SELinux Mapping Files (Android 17 dropped 30.0; required for Fold 3 vendor)
         for sub_part, src_base in [("system", f3_sys), ("system_ext", f3_sys / "system_ext"), ("product", f3_prod)]:
             mapping_dir = src_base / "etc/selinux/mapping"
             if mapping_dir.exists():
                 for cil_f in mapping_dir.glob("30.0*.cil"):
-                    dst = preserve_dir / sub_part / "etc/selinux/mapping" / cil_f.name
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(cil_f, dst)
+                    self._copy_entry(cil_f, preserve_dir / sub_part / "etc/selinux/mapping" / cil_f.name)
                     Logger.success(f"Preserved Fold 3 Treble mapping: {sub_part}/etc/selinux/mapping/{cil_f.name}")
+
+        # 8. Fold 3 32-bit Runtime (for 32-bit vendor HAL daemons on 64-bit-only Pixel donor) & Foldable/Display Configs
+        lib32_root = preserve_dir / "lib32_runtime"
+        for rel in [
+            "bin/bootstrap/linker",
+            "bin/bootstrap/linker_asan",
+            "bin/netd",
+            "bin/bpfloader",
+            "etc/init/netd.rc",
+            "etc/init/bpfloader.rc",
+            "etc/device_state_configuration.xml",
+            "etc/display_settings.xml",
+            "etc/displayconfig",
+        ]:
+            src = f3_sys / rel
+            if src.exists() or src.is_symlink():
+                self._copy_entry(src, lib32_root / "system" / rel)
+
+        lib32_count = 0
+        for rel_lib_dir in ["lib", "lib/bootstrap"]:
+            src_lib_dir = f3_sys / rel_lib_dir
+            if src_lib_dir.exists():
+                for f in src_lib_dir.iterdir():
+                    if ".so" in f.name:
+                        self._copy_entry(f, lib32_root / "system" / rel_lib_dir / f.name)
+                        lib32_count += 1
+        Logger.success(f"Preserved Fold 3 32-bit runtime ({lib32_count} .so entries + bootstrap linker)")
 
         shutil.rmtree(tmp_f3, ignore_errors=True)
 
@@ -412,7 +496,7 @@ class PortEngine:
         Logger.header("STAGE 2: EXTRACT TARGET HARDWARE PARTITIONS (FOLD 3)")
         has_vendor = (self.target_part_dir / "vendor.img").exists() or (self.fs_dir / "vendor").exists() or (self.repacked_dir / "vendor.img").exists()
         has_odm = (self.target_part_dir / "odm.img").exists() or (self.fs_dir / "odm").exists() or (self.repacked_dir / "odm.img").exists()
-        has_preserve = (self.target_part_dir / "fold3_preserve/system_ext/apex/com.android.vndk.v30.apex").exists() and (self.target_part_dir / "fold3_preserve/system/etc/selinux/mapping/30.0.cil").exists()
+        has_preserve = self._has_fold3_preserve()
         if self.checkpoint.is_done("stage_extract_target") and has_vendor and has_odm and has_preserve and not self.force_step == "extract_target":
             Logger.info("Target partitions and preserved hardware files already extracted. Skipping stage.")
             return
@@ -432,16 +516,16 @@ class PortEngine:
             sys.exit(1)
 
         # Immediate cleanup of temporary super.img to free ~8-12 GB
-        Logger.info(f"Removing intermediate target super.img to reclaim disk space...")
+        Logger.info("Removing intermediate target super.img to reclaim disk space...")
         temp_super.unlink(missing_ok=True)
 
-        # Preserve essential Fold 3 hardware files (VNDK v30 APEX, RRO overlay, Camera, HAL libs) before deleting system/product
+        # Preserve essential Fold 3 hardware files & 32-bit runtime before deleting system/product
         self.preserve_fold3_hardware_files(
             self.target_part_dir / "system.img",
             self.target_part_dir / "product.img"
         )
 
-        # Clean up unneeded target partitions (Fold 3's system & product will be replaced by Fold 5)
+        # Clean up unneeded target partitions (Fold 3's system & product will be replaced by Pixel donor)
         for p in ["system.img", "product.img", "system_ext.img"]:
             p_file = self.target_part_dir / p
             if p_file.exists():
@@ -458,8 +542,65 @@ class PortEngine:
 
         self.checkpoint.mark_done("stage_extract_target")
 
+    def _extract_pixel_factory_partitions(self, zip_path):
+        """Extract system.img, system_ext.img, product.img from a Google Pixel factory zip (image-*.zip)."""
+        t0 = time.time()
+        needed = {"system.img", "system_ext.img", "product.img"}
+
+        def _extract_from_inner_zip(iz):
+            names = set(iz.namelist())
+            for part_img in sorted(needed & names):
+                out_path = self.donor_part_dir / part_img
+                info = iz.getinfo(part_img)
+                Logger.info(f"Extracting {part_img} ({info.file_size / (1024**3):.2f} GB) from inner Pixel image zip...")
+                with iz.open(info) as src_f, open(out_path, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f, length=4 * 1024 * 1024)
+                # Decompress if Android sparse image magic (0xed26ff3a little-endian)
+                with open(out_path, "rb") as chk:
+                    if chk.read(4) == b"\x3a\xff\x26\xed" and SIMG2IMG_BIN.exists():
+                        raw_tmp = out_path.with_suffix(".raw.img")
+                        Logger.info(f"Converting sparse {part_img} -> raw...")
+                        res = subprocess.run([str(SIMG2IMG_BIN), str(out_path), str(raw_tmp)],
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        if res.returncode != 0:
+                            raise RuntimeError(f"simg2img failed on {part_img}: {res.stderr or res.stdout}")
+                        raw_tmp.replace(out_path)
+
+        with zipfile.ZipFile(zip_path, "r") as z:
+            inner_candidates = [
+                i for i in z.infolist()
+                if i.filename.endswith(".zip") and "image-" in Path(i.filename).name
+            ]
+            if not inner_candidates:
+                return False
+
+            inner_info = inner_candidates[0]
+            Logger.info(f"Streaming Pixel image archive: {inner_info.filename} ({inner_info.file_size / (1024**3):.2f} GB)...")
+            if inner_info.compress_type == zipfile.ZIP_STORED:
+                try:
+                    with z.open(inner_info) as inner_stream:
+                        with zipfile.ZipFile(inner_stream, "r") as iz:
+                            _extract_from_inner_zip(iz)
+                    Logger.success(f"Extracted Pixel OS partitions in {time.time() - t0:.1f}s")
+                    return True
+                except (io.UnsupportedOperation, NotImplementedError, zipfile.BadZipFile):
+                    pass
+
+            # Fallback if nested zip is compressed (deflate): spill inner zip temporarily
+            tmp_inner = WORK_DIR / "tmp_pixel_images.zip"
+            with z.open(inner_info) as src_f, open(tmp_inner, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f, length=4 * 1024 * 1024)
+            try:
+                with zipfile.ZipFile(tmp_inner, "r") as iz:
+                    _extract_from_inner_zip(iz)
+            finally:
+                tmp_inner.unlink(missing_ok=True)
+
+            Logger.success(f"Extracted Pixel OS partitions in {time.time() - t0:.1f}s")
+            return True
+
     def stage_extract_donor(self):
-        Logger.header("STAGE 3: EXTRACT DONOR OS PARTITIONS (FOLD 5 - Android 17)")
+        Logger.header("STAGE 3: EXTRACT DONOR OS PARTITIONS (PIXEL 9 PRO FOLD - Android 17)")
         has_system = (self.donor_part_dir / "system.img").exists() or (self.fs_dir / "system").exists() or (self.repacked_dir / "system.img").exists()
         has_product = (self.donor_part_dir / "product.img").exists() or (self.fs_dir / "product").exists() or (self.repacked_dir / "product.img").exists()
         if self.checkpoint.is_done("stage_extract_donor") and has_system and has_product and not self.force_step == "extract_donor":
@@ -467,29 +608,26 @@ class PortEngine:
             return
 
         self.donor_part_dir.mkdir(parents=True, exist_ok=True)
-        temp_super = WORK_DIR / "donor_super.img"
 
-        # Stream extract Fold 5 super.img
-        self.stream_extract_super(self.donor_zip, temp_super)
+        if not self._extract_pixel_factory_partitions(self.donor_zip):
+            temp_super = WORK_DIR / "donor_super.img"
+            self.stream_extract_super(self.donor_zip, temp_super)
 
-        # Unpack partitions using imgkit
-        Logger.info("Unpacking logical partitions from Fold 5 super.img using imgkit...")
-        cmd = [str(IMGKIT_BIN), "unpack", "-i", str(temp_super), "-o", str(self.donor_part_dir), "-c"]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if res.returncode != 0:
-            Logger.error(f"imgkit unpack failed: {res.stderr or res.stdout}")
-            sys.exit(1)
+            Logger.info("Unpacking logical partitions from donor super.img using imgkit...")
+            cmd = [str(IMGKIT_BIN), "unpack", "-i", str(temp_super), "-o", str(self.donor_part_dir), "-c"]
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if res.returncode != 0:
+                Logger.error(f"imgkit unpack failed: {res.stderr or res.stdout}")
+                sys.exit(1)
 
-        # Immediate cleanup of temporary super.img to free ~10-14 GB
-        Logger.info("Removing intermediate donor super.img to reclaim disk space...")
-        temp_super.unlink(missing_ok=True)
+            Logger.info("Removing intermediate donor super.img to reclaim disk space...")
+            temp_super.unlink(missing_ok=True)
 
-        # Clean up Fold 5 hardware partitions (Incompatible with Fold 3 Snapdragon 888 SoC)
-        for p in ["vendor.img", "odm.img", "vendor_dlkm.img", "system_dlkm.img"]:
-            p_file = self.donor_part_dir / p
-            if p_file.exists():
-                Logger.info(f"Removing Fold 5 hardware partition {p} ({p_file.stat().st_size / (1024**2):.1f} MB)...")
-                p_file.unlink()
+            for p in ["vendor.img", "odm.img", "vendor_dlkm.img", "system_dlkm.img"]:
+                p_file = self.donor_part_dir / p
+                if p_file.exists():
+                    Logger.info(f"Removing donor hardware partition {p} ({p_file.stat().st_size / (1024**2):.1f} MB)...")
+                    p_file.unlink()
 
         # Verify donor OS partitions
         for req in ["system.img", "product.img"]:
