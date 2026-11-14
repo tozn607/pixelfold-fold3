@@ -73,8 +73,11 @@ def apply(context):
         if cat_purged > 0:
             logger.info(f"  [-] Debloated {cat_purged} targets from category '{cat}'")
 
-    # Remove conflicting Pixel 9 Pro Fold (comet) overlays so Fold 3 / Treble overlays take precedence
-    comet_overlays = [
+    # Remove conflicting Pixel donor (felix/comet) overlays so Fold 3 / Treble overlays take precedence
+    donor_overlays = [
+        "framework-res__felix__auto_generated_rro_product.apk",
+        "PixelDisplayService__felix__auto_generated_rro_product.apk",
+        "ShannonIms__felix__auto_generated_rro_product.apk",
         "framework-res__comet__auto_generated_rro_product.apk",
         "PixelDisplayService__comet__auto_generated_rro_product.apk",
         "ShannonIms__comet__auto_generated_rro_product.apk",
@@ -82,7 +85,7 @@ def apply(context):
     for overlay_dir in {prod_root / "overlay", fs_dir / "product" / "overlay"}:
         if not overlay_dir.exists():
             continue
-        for ov_name in comet_overlays:
+        for ov_name in donor_overlays:
             ov_path = overlay_dir / ov_name
             if ov_path.exists() or ov_path.is_symlink():
                 if ov_path.is_dir() and not ov_path.is_symlink():
@@ -90,7 +93,7 @@ def apply(context):
                 else:
                     ov_path.unlink(missing_ok=True)
                 purged_count += 1
-                logger.info(f"  [-] Removed conflicting comet overlay: {ov_name}")
+                logger.info(f"  [-] Removed conflicting donor overlay: {ov_name}")
 
     # Clean stale dexpreopt boot images, oat directories, and vdex files
     logger.info("  [*] Purging stale dexpreopt boot caches and oat directories...")

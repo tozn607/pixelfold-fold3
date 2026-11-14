@@ -507,11 +507,11 @@ def apply(context):
                         shutil.copy2(src_cfg, dst_cfg)
                     logger.success(f"  [-] Restored Fold 3 config: system/etc/{cfg_name}")
 
-    # 2b. Remove conflicting Pixel comet display configs and inject Treble GSI overlays
-    comet_disp = prod_root / "etc" / "displayconfig"
-    if comet_disp.exists():
-        shutil.rmtree(comet_disp, ignore_errors=True)
-        logger.info("  [-] Removed conflicting Pixel comet product/etc/displayconfig")
+    # 2b. Remove conflicting Pixel donor display configs and inject Treble GSI overlays
+    donor_disp = prod_root / "etc" / "displayconfig"
+    if donor_disp.exists():
+        shutil.rmtree(donor_disp, ignore_errors=True)
+        logger.info("  [-] Removed conflicting Pixel donor product/etc/displayconfig")
 
     base_dir = Path(context["base_dir"])
     treble_overlay_dir = base_dir / "mysticgsi" / "patches" / "all" / "17" / "product" / "overlay"
