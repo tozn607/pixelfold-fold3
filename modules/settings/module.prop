@@ -1,6 +1,0 @@
-id=settings
-name=SecSettings NevaOS Enhancements
-author=Neva Team
-description=Integrates NevaOS Settings dashboard, toggleable mod controls, header logo, and ROM software information into SecSettings.apk.
-version=1.0
-order=50

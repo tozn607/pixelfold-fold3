@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-NevaOS Fold 3 Hardware Adaptation Module
-Adapts Android 17 (One UI 9) Fold 5 system for Galaxy Z Fold 3 (SM-F926B, q2q / Lahaina).
+PixelFold-Fold3 Hardware Adaptation Module
+Adapts Android 17 (Pixel) system for Galaxy Z Fold 3 (SM-F926B, q2q / Lahaina).
 Includes:
 - system_ext partition merge
-- Preserved Fold 3 hardware files (camera, GameDriver, boot anim, VNDK 30)
+- Preserved Fold 3 hardware files (camera, GameDriver, boot anim, VNDK 30, 32-bit runtime)
 - VINTF FCM & manifest sepolicy 30.0 patches
 - Snapdragon 888 (SM8350) Lahaina vendor properties
-- Cover display 832px scaling and SUB_BACKLIGHT fixes in services.jar
-- Fold 5 identity fixes (About phone image, Setup wizard notices)
+- AppZygote bypass and RemoteDisplay safeguard in framework/services
 - SELinux CIL & contexts cross-partition alignment
 """
 
@@ -124,139 +123,6 @@ def _dex_find_code_items(data, header_off, target_class, target_method):
     return results
 
 
-def _dex_patch_cover_display_metrics(dex):
-    data = bytearray(dex)
-    headers = _dex_container_headers(data)
-    if not headers:
-        return bytes(dex), 0, False
-    sites, already = 0, 0
-    for header_off, _ in headers:
-        for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/wm/DisplayContent;", "updateBaseDisplayMetrics"):
-            if code_off + 16 > len(data):
-                continue
-            _, _, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
-            base = code_off + 16
-            if base + insns_size * 2 > len(data):
-                continue
-            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
-            for i in range(1, insns_size - 1):
-                if insns[i] == 0x0113 and (insns[i - 1] & 0xFF) == 0x87:
-                    if insns[i + 1] == 0x0348:
-                        insns[i + 1] = 0x0340
-                        sites += 1
-                    elif insns[i + 1] == 0x0340:
-                        already += 1
-            if sites:
-                struct.pack_into(f"<{insns_size}H", data, base, *insns)
-    if not (sites or already):
-        return bytes(dex), 0, False
-    for header_off, file_size in headers:
-        end = header_off + file_size
-        data[header_off + 12:header_off + 32] = hashlib.sha1(bytes(data[header_off + 32:end])).digest()
-        struct.pack_into("<I", data, header_off + 8, zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF)
-    return bytes(data), sites, sites == 0
-
-
-def _dex_allow_sub_backlight(dex):
-    data = bytearray(dex)
-    headers = _dex_container_headers(data)
-    if not headers:
-        return bytes(dex), 0, False
-    original = [0x0013, 0x000B, 0x0132, 0x0007, 0x012B, 0x0008, 0x0000]
-    old_broken = [
-        0x0013, 0x000B, 0x0133, 0x000A, 0x0013, 0x0007,
-        0x0137, 0x0006, 0x0013, 0x0009, 0x0133, 0x0004,
-        0x1112, 0x010F, 0x0112, 0x010F,
-    ]
-    replacement = [
-        0x0013, 0x000B,  # const/16 v0, 0xb
-        0x0132, 0x000C,  # if-eq v1, v0, :true (+12)
-        0x0013, 0x0007,  # const/16 v0, 0x7
-        0x0137, 0x0008,  # if-le v1, v0, :true (+8)
-        0x0013, 0x0009,  # const/16 v0, 0x9
-        0x0132, 0x0004,  # if-eq v1, v0, :true (+4)
-        0x0112,          # const/4 v1, 0   (:false)
-        0x010F,          # return v1
-        0x1112,          # const/4 v1, 1   (:true)
-        0x010F,          # return v1
-    ]
-    muted_orig = [0x0738, 0x0021, 0x3732, 0x001F, 0x2812, 0x8732, 0x001C]
-    muted_repl = [0x2812, 0x8737, 0x0020, 0x0813, 0x0009, 0x8732, 0x001C]
-
-    sites, already = 0, 0
-    for header_off, _ in headers:
-        for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/lights/LightsService$LightImpl;", "-$$Nest$misSystemLight"):
-            if code_off + 16 > len(data):
-                continue
-            registers, ins, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
-            if registers < 2 or ins != 1 or insns_size < 36:
-                continue
-            base = code_off + 16
-            if base + insns_size * 2 > len(data):
-                continue
-            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
-            if insns[4:11] == original or insns[4:4 + len(old_broken)] == old_broken:
-                insns[4:4 + len(replacement)] = replacement
-                for i in range(4 + len(replacement), insns_size):
-                    insns[i] = 0x0000
-                struct.pack_into(f"<{insns_size}H", data, base, *insns)
-                sites += 1
-            elif insns[4:4 + len(replacement)] == replacement:
-                already += 1
-
-        for _, code_off in _dex_find_code_items(data, header_off, "Lcom/android/server/lights/LightsService;", "setMutedState"):
-            if code_off + 16 > len(data):
-                continue
-            _, _, _, _, _, insns_size = struct.unpack_from("<HHHHII", data, code_off)
-            base = code_off + 16
-            if base + insns_size * 2 > len(data):
-                continue
-            insns = list(struct.unpack_from(f"<{insns_size}H", data, base))
-            for i in range(len(insns) - len(muted_orig) + 1):
-                if insns[i:i + len(muted_orig)] == muted_orig:
-                    insns[i:i + len(muted_repl)] = muted_repl
-                    struct.pack_into(f"<{insns_size}H", data, base, *insns)
-                    sites += 1
-                    break
-                elif insns[i:i + len(muted_repl)] == muted_repl:
-                    already += 1
-                    break
-    if not (sites or already):
-        return bytes(dex), 0, False
-    for header_off, file_size in headers:
-        end = header_off + file_size
-        data[header_off + 12:header_off + 32] = hashlib.sha1(bytes(data[header_off + 32:end])).digest()
-        struct.pack_into("<I", data, header_off + 8, zlib.adler32(bytes(data[header_off + 12:end])) & 0xFFFFFFFF)
-    return bytes(data), sites, sites == 0
-
-
-def patch_services_sub_backlight(sys_root, logger):
-    services_jar = sys_root / "system" / "framework" / "services.jar"
-    if not services_jar.exists():
-        services_jar = sys_root / "framework" / "services.jar"
-    if not services_jar.exists():
-        return
-    with zipfile.ZipFile(services_jar, "r") as zin:
-        infos = zin.infolist()
-        entries = {info.filename: zin.read(info.filename) for info in infos}
-    changed = False
-    for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
-        new_dex, sites, already = _dex_allow_sub_backlight(entries[name])
-        if not (sites or already):
-            continue
-        if new_dex != entries[name]:
-            entries[name] = new_dex
-            changed = True
-        break
-    if changed:
-        tmp_jar = services_jar.parent / "services.jar.tmp"
-        with zipfile.ZipFile(tmp_jar, "w") as zout:
-            for info in infos:
-                zout.writestr(info, entries[info.filename])
-        shutil.move(tmp_jar, services_jar)
-        logger.success("  [-] Exposed SUB_BACKLIGHT & prevented cover dimming in services.jar")
-
-
 def _dex_bypass_app_zygote(dex):
     data = bytearray(dex)
     headers = _dex_container_headers(data)
@@ -351,89 +217,6 @@ def patch_services_app_zygote_bypass(sys_root, logger):
             for info in infos:
                 zout.writestr(info, entries[info.filename])
         shutil.move(tmp_jar, services_jar)
-
-
-def patch_services_cover_display_metrics(sys_root, logger):
-    services_jar = sys_root / "system" / "framework" / "services.jar"
-    if not services_jar.exists():
-        services_jar = sys_root / "framework" / "services.jar"
-    if not services_jar.exists():
-        return
-    with zipfile.ZipFile(services_jar, "r") as zin:
-        infos = zin.infolist()
-        entries = {info.filename: zin.read(info.filename) for info in infos}
-    changed = False
-    for name in sorted(n for n in entries if re.fullmatch(r"classes\d*\.dex", n)):
-        new_dex, sites, already = _dex_patch_cover_display_metrics(entries[name])
-        if not (sites or already):
-            continue
-        if new_dex != entries[name]:
-            entries[name] = new_dex
-            changed = True
-        break
-    if changed:
-        tmp_jar = services_jar.parent / "services.jar.tmp"
-        with zipfile.ZipFile(tmp_jar, "w") as zout:
-            for info in infos:
-                zout.writestr(info, entries[info.filename])
-        shutil.move(tmp_jar, services_jar)
-        logger.success("  [-] Fixed Fold 3 832px cover display scaling in services.jar")
-
-
-def apply_fold5_identity_fixes(sys_root, vendor_root, logger):
-    vendor_prop = vendor_root / "build.prop"
-    patch_file_content(vendor_prop, r'^ro\.product\.vendor\.device=.*$', 'ro.product.vendor.device=q5q')
-    src_rc = vendor_root / "etc/init/hw/init.q2q.rc"
-    dst_rc = vendor_root / "etc/init/hw/init.q5q.rc"
-    if src_rc.exists():
-        if not dst_rc.exists():
-            shutil.copy2(src_rc, dst_rc)
-            logger.success("  [-] Cloned vendor init.q2q.rc to init.q5q.rc")
-        for fc_cand in [
-            vendor_root.parent / "config/vendor_file_contexts",
-            vendor_root / "config/vendor_file_contexts",
-            vendor_root / "etc/selinux/vendor_file_contexts",
-        ]:
-            if fc_cand.exists():
-                with open(fc_cand, "r", encoding="utf-8", errors="ignore") as f:
-                    fc_data = f.read()
-                if "init.q5q.rc" not in fc_data:
-                    with open(fc_cand, "a", encoding="utf-8") as f:
-                        f.write("\n/vendor/etc/init/hw/init\\.q5q\\.rc u:object_r:vendor_configs_file:s0\n")
-                    logger.success("  [-] Added SELinux vendor_configs_file context for init.q5q.rc")
-        for fs_cand in [
-            vendor_root.parent / "config/vendor_fs_config",
-            vendor_root / "config/vendor_fs_config",
-        ]:
-            if fs_cand.exists():
-                with open(fs_cand, "r", encoding="utf-8", errors="ignore") as f:
-                    fs_data = f.read()
-                if "init.q5q.rc" not in fs_data:
-                    with open(fs_cand, "a", encoding="utf-8") as f:
-                        f.write("\nvendor/etc/init/hw/init.q5q.rc 0 0 0644\n")
-
-    icon_rc = sys_root / "system/etc/init/neva_fold5.rc"
-    icon_rc.parent.mkdir(parents=True, exist_ok=True)
-    icon_rc.write_text(
-        "on boot\n"
-        "    setprop ril.product_code SM-F946BZKDXXV\n"
-        "    setprop wlan.wfd.hdcp disable\n\n"
-        "on property:sys.boot_completed=1\n"
-        "    setprop ril.product_code SM-F946BZKDXXV\n"
-        "    setprop wlan.wfd.hdcp disable\n",
-        encoding="utf-8"
-    )
-
-    display_cfg_dir = vendor_root / "etc/displayconfig"
-    for port in (130, 131):
-        stale = display_cfg_dir / f"display_port_{port}.xml"
-        if stale.exists():
-            stale.unlink()
-
-    patch_services_sub_backlight(sys_root, logger)
-    patch_file_content(vendor_prop, r'^ro\.sf\.lcd_density=.*$', 'ro.sf.lcd_density=416')
-    patch_services_cover_display_metrics(sys_root, logger)
-    patch_services_app_zygote_bypass(sys_root, logger)
 
 
 def patch_framework_remote_display_safeguard(sys_root, logger):
@@ -613,8 +396,8 @@ def apply(context):
                 with open(prop_f, "a", encoding="utf-8") as f:
                     f.write("\n" + "\n".join(added) + "\n")
 
-    # 5. Fold 5 identity and cover display fixes
-    apply_fold5_identity_fixes(sys_root, vendor_root, logger)
+    # 5. Services AppZygote bypass (prevents Chromium AppZygote task-profile abort on Linux 5.4)
+    patch_services_app_zygote_bypass(sys_root, logger)
 
     # 6. SELinux CIL & contexts fixes
     for cil_30_cand in [
@@ -645,8 +428,6 @@ def apply(context):
     for q2q_rc in [
         vendor_root / "etc/init/hw/init.q2q.rc",
         vendor_root / "etc/init/init.q2q.rc",
-        vendor_root / "etc/init/hw/init.q5q.rc",
-        vendor_root / "etc/init/init.q5q.rc",
     ]:
         if q2q_rc.exists():
             # Comment out obsolete freezer cgroup.procs nodes that do not exist on Linux 5.4 / cgroup v2
@@ -655,54 +436,7 @@ def apply(context):
             patch_file_content(q2q_rc, r'^(.*system system /dev/null.*)$', r'# \1')
             patch_file_content(q2q_rc, r'^(.*chmod 0644 /dev/null.*)$', r'# \1')
 
-    # 8. Patch libremotedisplay_wfd.so to fix Smart View and Wireless DeX without HDCP HAL
-    for wfd_so in [
-        sys_root / "system/lib64/libremotedisplay_wfd.so",
-        sys_root / "lib64/libremotedisplay_wfd.so",
-        fs_dir / "system/system/system/lib64/libremotedisplay_wfd.so",
-    ]:
-        if wfd_so.exists():
-            try:
-                data = bytearray(wfd_so.read_bytes())
-                patched = False
-
-                # Patch 1: WifiDisplaySource HDCP capability -> force 0 (disable)
-                # mov w8, #1; strb w8, [x19, #0x4ca] (28 00 80 52 68 2a 13 39)
-                # -> mov w8, wzr; strb w8, [x19, #0x4ca] (e8 03 1f 2a 68 2a 13 39)
-                p1_src = bytes.fromhex("28008052682a1339")
-                p1_dst = bytes.fromhex("e8031f2a682a1339")
-                if p1_src in data:
-                    data = data.replace(p1_src, p1_dst, 1)
-                    patched = True
-                    logger.info("  [-] Disabled WifiDisplaySource HDCP flag in libremotedisplay_wfd.so")
-
-                # Patch 2: WifiDisplaySink HDCP capability -> force 0 (disable)
-                # mov w8, #1; strb w8, [x19, #0x3da] (28 00 80 52 68 6a 0f 39)
-                # -> mov w8, wzr; strb w8, [x19, #0x3da] (e8 03 1f 2a 68 6a 0f 39)
-                p2_src = bytes.fromhex("28008052686a0f39")
-                p2_dst = bytes.fromhex("e8031f2a686a0f39")
-                if p2_src in data:
-                    data = data.replace(p2_src, p2_dst, 1)
-                    patched = True
-                    logger.info("  [-] Disabled WifiDisplaySink HDCP flag in libremotedisplay_wfd.so")
-
-                # Patch 3: On makeHDCP() failure in onReceiveM3Response, continue without HDCP instead of aborting
-                # strb wzr, [x19, #0x414]; mov w19, #-0x3f9; b #0x12a848 (7f 52 10 39 13 7f 80 12 ff fe ff 17)
-                # -> strb wzr, [x19, #0x414]; b #0x12aab8; b #0x12a848 (7f 52 10 39 9c ff ff 17 ff fe ff 17)
-                p3_src = bytes.fromhex("7f521039137f8012fffeff17")
-                p3_dst = bytes.fromhex("7f5210399cffff17fffeff17")
-                if p3_src in data:
-                    data = data.replace(p3_src, p3_dst, 1)
-                    patched = True
-                    logger.info("  [-] Bypassed HDCP instantiation error abort in libremotedisplay_wfd.so")
-
-                if patched:
-                    wfd_so.write_bytes(bytes(data))
-                    logger.success(f"  [-] Successfully patched {wfd_so.name} for Smart View & Wireless DeX")
-            except Exception as e:
-                logger.warn(f"Failed to patch {wfd_so}: {e}")
-
-    # 9. Safeguard framework RemoteDisplay against soft reboot on listener connection failure
+    # 8. Safeguard framework RemoteDisplay against soft reboot on listener connection failure
     patch_framework_remote_display_safeguard(sys_root, logger)
 
     return True

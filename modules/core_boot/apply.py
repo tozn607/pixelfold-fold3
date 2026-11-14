@@ -19,7 +19,7 @@ import tempfile
 import zipfile
 import zlib
 from pathlib import Path
-from engine.fs_utils import patch_file_content, inject_xml_feature
+from engine.fs_utils import patch_file_content
 
 
 def elf_build_id(data):
@@ -339,108 +339,10 @@ def apply(context):
             with open(meminfo_path, "wb") as f:
                 f.write(so_bytes)
 
-    # Disable 'critical' on lmkd and perfmond to prevent fatal init panics
+    # Disable 'critical' on lmkd to prevent fatal init panics
     lmkd_rc = sys_root / "system/etc/init/lmkd.rc"
     if lmkd_rc.exists():
         patch_file_content(lmkd_rc, r'^\s*critical\s*$', '# critical (disabled for ROM port stability)')
-    perfmond_rc = sys_root / "system/etc/init/perfmond.rc"
-    if perfmond_rc.exists():
-        patch_file_content(perfmond_rc, r'^\s*critical\s*$', '# critical (disabled for ROM port stability)')
-
-    # Restore clean netd binary instructions and stub Samsung initMaps routines
-    netd_bin = sys_root / "system/bin/netd"
-    if netd_bin.exists():
-        with open(netd_bin, "rb") as f:
-            netd_data = bytearray(f.read())
-
-        # 1. Revert 0x95918-0x95920 if corrupted
-        if len(netd_data) > 0x95920 and netd_data[0x95918:0x95920] == bytes.fromhex("00008052c0035fd6"):
-            netd_data[0x95918:0x95920] = bytes.fromhex("24940114550300d0")
-            logger.success("  [-] Reverted netd at 0x95918 to clean original branch and adrp instructions")
-
-        # 2. Revert 0x959c0 if corrupted
-        if len(netd_data) > 0x959c4 and netd_data[0x959c0:0x959c4] == bytes.fromhex("00008052"):
-            netd_data[0x959c0:0x959c4] = bytes.fromhex("fa930194")
-            logger.success("  [-] Reverted netd at 0x959c0 to clean bl libnetd_updatable_init instruction")
-
-        # 3. Revert Controllers::init exit branch overrides if present
-        for patch_off, old_b, clean_b in [
-            (0xae638, bytes.fromhex("c2ffff17"), bytes.fromhex("20008052")),  # mov w0, #1
-            (0xae660, bytes.fromhex("b8ffff17"), bytes.fromhex("40008052")),  # mov w0, #2
-            (0xae688, bytes.fromhex("aeffff17"), bytes.fromhex("60008052")),  # mov w0, #3
-            (0xae6cc, bytes.fromhex("9dffff17"), bytes.fromhex("80008052")),  # mov w0, #4
-        ]:
-            if patch_off + 4 <= len(netd_data) and netd_data[patch_off:patch_off+4] == old_b:
-                netd_data[patch_off:patch_off+4] = clean_b
-                logger.success(f"  [-] Restored clean instruction at 0x{patch_off:x} in netd")
-
-        # Restore original bytes at 0x8d714 if corrupted
-        if len(netd_data) > 0x8d71c and netd_data[0x8d714:0x8d71c] == b"\x7b\x7a\x01\x94\x1f\x20\x03\xd5":
-            netd_data[0x8d714:0x8d71c] = bytes.fromhex("4a55e1f2ebf301b2")
-
-        # Stub the 8 Samsung controller initMaps() routines (EOPNOTSUPP)
-        netd_stub = bytes.fromhex("1f7d00a91f7d01a9e90b8052090100b9e00b8052c0035fd6")
-        paciasp = bytes.fromhex("3f2303d5")
-        expected_netd_build_id = "2b369729fa569cf03415245cc199fd51"
-        samsung_initmaps = {
-            0xbd6fc: "SemApeController::initMaps",
-            0x4aa24: "L4sController::initMaps",
-            0x5171c: "SmartHotspotMbbController::initMaps",
-            0xe3fb8: "TsmController::initMaps",
-            0xe3004: "EtsmController::initMaps",
-            0xeae10: "DnsEventController::initMaps",
-            0xedb08: "NetworkBlockController::initMaps",
-            0xc1214: "TosMarkerController::initMaps",
-        }
-        actual_build_id = elf_build_id(netd_data)
-        if actual_build_id and actual_build_id == expected_netd_build_id:
-            stubbed = 0
-            for stub_off, stub_name in samsung_initmaps.items():
-                if stub_off + len(netd_stub) > len(netd_data):
-                    continue
-                if netd_data[stub_off:stub_off+4] != paciasp and netd_data[stub_off:stub_off+len(netd_stub)] != netd_stub:
-                    continue
-                if netd_data[stub_off:stub_off+len(netd_stub)] == netd_stub:
-                    stubbed += 1
-                    continue
-                netd_data[stub_off:stub_off+len(netd_stub)] = netd_stub
-                stubbed += 1
-            if stubbed:
-                logger.success(f"  [-] Stubbed {stubbed}/8 Samsung controller initMaps routines in netd (EOPNOTSUPP)")
-
-            # Patch TetherController::startTethering posix_spawnattr_setflags:
-            # Clear POSIX_SPAWN_CLOEXEC_DEFAULT (0x100) so Bionic's ApplyAttrs does not
-            # call close_range(3, ~0U, CLOSE_RANGE_CLOEXEC) which fails on Linux 5.4
-            # and causes the dnsmasq child to _exit(127) before execve.
-            if len(netd_data) > 0xCDBCC and netd_data[0xCDBC8:0xCDBCC] in (
-                bytes.fromhex("01288052"),
-                bytes.fromhex("01088052"),
-            ):
-                netd_data[0xCDBC8:0xCDBCC] = bytes.fromhex("01088052")  # mov w1, #0x40 (POSIX_SPAWN_USEVFORK)
-                logger.success("  [-] Patched netd TetherController::startTethering posix_spawn flags (0x140 -> 0x40) for Linux 5.4 dnsmasq spawn")
-
-        with open(netd_bin, "wb") as f:
-            f.write(netd_data)
-
-    # Patch bootstrap libc.so ApplyAttrs to ignore close_range(CLOSE_RANGE_CLOEXEC) failure on Linux 5.4
-    bootstrap_libc = sys_root / "system/lib64/bootstrap/libc.so"
-    if bootstrap_libc.exists():
-        with open(bootstrap_libc, "rb") as f:
-            blc_data = bytearray(f.read())
-        if len(blc_data) > 0xC3E54 and blc_data[0xC3E4C:0xC3E54] in (
-            bytes.fromhex("df710194e0000035"),
-            bytes.fromhex("df7101941f2003d5"),
-        ):
-            blc_data[0xC3E50:0xC3E54] = bytes.fromhex("1f2003d5")  # nop out cbnz w0, _exit
-            with open(bootstrap_libc, "wb") as f:
-                f.write(blc_data)
-            logger.success("  [-] Patched bootstrap/libc.so ApplyAttrs to ignore close_range(CLOSE_RANGE_CLOEXEC) failure on Linux 5.4")
-
-    # Relax mremap and expand seccomp policy in media.c2 to prevent SIGSYS/SIGABRT
-    c2_pol = vendor_root / "etc/seccomp_policy/samsung.software.media.c2-base-policy"
-    if c2_pol.exists():
-        patch_file_content(c2_pol, r'mremap:\s*arg3\s*==\s*3', 'mremap: 1')
-        logger.success("  [-] Patched samsung.software.media.c2-base-policy: allowed mremap")
 
     # Patch Qualcomm hardware Codec2 seccomp policy to include crash_dump/Bionic debuggerd syscalls
     qti_c2_pol = vendor_root / "etc/seccomp_policy/codec2.vendor.base-arm.policy"
@@ -496,21 +398,6 @@ rt_tgsigqueueinfo: 1
             nrc_text += "\non load-bpf-programs\n    start netd\n\non property:bpf.progs_loaded=1\n    start netd\n"
             netd_rc.write_text(nrc_text, encoding="utf-8")
         logger.success("  [-] Patched netd.rc: enabled netd service and added load-bpf-programs triggers")
-
-    # Disable bootchecker stub to prevent infinite reset rescueparty reboot
-    bootchecker_rc = sys_root / "system/etc/init/bootchecker.rc"
-    if bootchecker_rc.exists():
-        patch_file_content(bootchecker_rc, r'service bootchecker /system/bin/bootchecker', 'service bootchecker /system/bin/true')
-        patch_file_content(bootchecker_rc, r'service bootchecker-bootc /system/bin/bootchecker --writebootc', 'service bootchecker-bootc /system/bin/true')
-        patch_file_content(bootchecker_rc, r'^\s*restart bootchecker\s*$', '')
-        logger.success("  [-] Neutralized bootchecker.rc: replaced service with /system/bin/true")
-
-    bootchecker_bin = sys_root / "system/bin/bootchecker"
-    if bootchecker_bin.exists():
-        bootchecker_bin.unlink(missing_ok=True)
-        bootchecker_bin.write_text("#!/system/bin/sh\nexit 0\n", encoding="utf-8")
-        bootchecker_bin.chmod(0o755)
-        logger.success("  [-] Replaced /system/bin/bootchecker with exit-0 stub")
 
     # Disable reboot_on_failure in vold.rc
     vold_rc = sys_root / "system/etc/init/vold.rc"
@@ -588,12 +475,6 @@ rt_tgsigqueueinfo: 1
             logger.success(f"  [-] Created symlink {var_link} -> /dev/var")
         except Exception as e:
             logger.warn(f"  [!] Failed to create symlink {var_link}: {e}")
-
-    # Remove Fold 5 SoftapOverlay so Fold 3 vendor SoftapOverlay takes precedence
-    q5q_softap = prod_root / "overlay/SoftapOverlay"
-    if q5q_softap.exists():
-        shutil.rmtree(q5q_softap, ignore_errors=True)
-        logger.success("  [-] Removed Fold 5 product SoftapOverlay (vendor SoftapOverlay will take precedence)")
 
     # =========================================================================
     # 3. Patch all .rc files for unencrypted /data compatibility
@@ -835,21 +716,6 @@ rt_tgsigqueueinfo: 1
         with open(plat_cil, "w", encoding="utf-8") as f:
             f.write(cil_content)
 
-    # Allow shared_relro to find edm_proxy_service in system_ext_sepolicy.cil
-    for se_cand in [
-        sys_root / "system_ext/etc/selinux/system_ext_sepolicy.cil",
-        fs_dir / "system_ext/system_ext/etc/selinux/system_ext_sepolicy.cil",
-        fs_dir / "system_ext/etc/selinux/system_ext_sepolicy.cil",
-    ]:
-        if se_cand.exists():
-            with open(se_cand, "r", encoding="utf-8", errors="ignore") as f:
-                se_content = f.read()
-            if "(allow shared_relro edm_proxy_service" not in se_content:
-                se_content = se_content.rstrip("\n") + "\n(allow shared_relro edm_proxy_service (service_manager (find)))\n"
-                with open(se_cand, "w", encoding="utf-8") as f:
-                    f.write(se_content)
-                logger.success(f"  [-] Allowed shared_relro to find edm_proxy_service in {se_cand.name}")
-
     # Resolve duplicate context definitions between Android 17 and Android 15 vendor
     for plat_fc in [
         sys_root / "system/etc/selinux/plat_file_contexts",
@@ -1071,18 +937,6 @@ rt_tgsigqueueinfo: 1
             )
             init_text += dev_null_fix
 
-        # iOS Emojis dynamic bind mount
-        if "persist.sys.neva.ios_emoji" not in init_text:
-            emoji_rc = (
-                "\non property:persist.sys.neva.ios_emoji=1\n"
-                "    mount none /system/fonts/AppleColorEmoji.ttf /system/fonts/SamsungColorEmoji.ttf bind\n"
-                "    mount none /system/fonts/AppleColorEmoji.ttf /system/fonts/NotoColorEmoji.ttf bind\n"
-                "\non property:persist.sys.neva.ios_emoji=0\n"
-                "    umount /system/fonts/SamsungColorEmoji.ttf\n"
-                "    umount /system/fonts/NotoColorEmoji.ttf\n"
-            )
-            init_text += emoji_rc
-
         # Tethering BPF & dnsmasq PID permissions fix
         init_text = init_text.replace(
             '    exec - root root -- /system/bin/sh -c "chown -R root:network_stack /sys/fs/bpf/tethering; chmod 0777 /sys/fs/bpf/tethering; chmod 0660 /sys/fs/bpf/tethering/*; chmod 0770 /sys/fs/bpf/tethering/prog_*"\n',
@@ -1125,219 +979,7 @@ rt_tgsigqueueinfo: 1
             logger.success("  [-] Installed zygote_next kernel capability compat shim")
 
     # =========================================================================
-    # 11. Custom Emoji Font (iOS / Stock toggleable), LibrePods APK & SDHMS Warning Suppression
-    # =========================================================================
-    ios_font = base_dir / "assets" / "AppleColorEmoji.ttf"
-    if not ios_font.exists():
-        ios_font = base_dir / "assets" / "NotoColorEmoji.ttf"
-    stock_font = base_dir / "assets" / "SamsungColorEmoji.ttf"
-
-    font_dir = sys_root / "system/fonts"
-    if font_dir.exists():
-        try:
-            # Install stock emoji font as default
-            if stock_font.exists():
-                dst_samsung = font_dir / "SamsungColorEmoji.ttf"
-                shutil.copyfile(stock_font, dst_samsung)
-                dst_samsung.chmod(0o644)
-                dst_noto = font_dir / "NotoColorEmoji.ttf"
-                shutil.copyfile(stock_font, dst_noto)
-                dst_noto.chmod(0o644)
-            # Install iOS emoji font as AppleColorEmoji.ttf for toggleable bind mount
-            if ios_font.exists():
-                dst_apple = font_dir / "AppleColorEmoji.ttf"
-                shutil.copyfile(ios_font, dst_apple)
-                dst_apple.chmod(0o644)
-            logger.success("  [-] Emoji fonts installed (Stock default + AppleColorEmoji.ttf toggleable)")
-        except Exception as e:
-            logger.warn(f"  [!] Emoji font installation failed: {e}")
-
-    whitelist_xml = sys_root / "system/etc/sysconfig/hiddenapi-package-whitelist.xml"
-    if whitelist_xml.exists():
-        try:
-            with open(whitelist_xml, "r", encoding="utf-8") as f:
-                whitelist_content = f.read()
-            if 'me.kavishdevar.librepods' not in whitelist_content:
-                whitelist_content = whitelist_content.replace(
-                    '</config>',
-                    '  <hidden-api-whitelisted-app package="me.kavishdevar.librepods" />\n</config>'
-                )
-                with open(whitelist_xml, "w", encoding="utf-8") as f:
-                    f.write(whitelist_content)
-                logger.success('  [-] Added librepods to hidden API whitelist for Bluetooth metadata access')
-        except Exception as e:
-            logger.warn(f"Failed to patch hidden API whitelist: {e}")
-
-    sdhms_apk = sys_root / "system/priv-app/SamsungDeviceHealthManagerService/SamsungDeviceHealthManagerService.apk"
-    if sdhms_apk.exists():
-        try:
-            with open(sdhms_apk, "rb") as f:
-                apk_bytes = f.read()
-            zin = zipfile.ZipFile(io.BytesIO(apk_bytes))
-            dex_bytes = bytearray(zin.read("classes.dex"))
-            code_off = 0x12cf88 + 16
-            if code_off + 2 <= len(dex_bytes) and dex_bytes[code_off:code_off+2] == b"\x38\x01":
-                dex_bytes[code_off] = 0x0e      # return-void
-                dex_bytes[code_off + 1] = 0x00
-                sig = hashlib.sha1(dex_bytes[32:]).digest()
-                dex_bytes[12:32] = sig
-                chk = zlib.adler32(dex_bytes[12:]) & 0xffffffff
-                dex_bytes[8:12] = struct.pack("<I", chk)
-
-                out_buf = io.BytesIO()
-                with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-                    for item in zin.infolist():
-                        if item.filename == "classes.dex":
-                            zout.writestr(item, dex_bytes)
-                        else:
-                            zout.writestr(item, zin.read(item.filename))
-                with open(sdhms_apk, "wb") as f:
-                    f.write(out_buf.getvalue())
-                logger.success("  [-] Patched SamsungDeviceHealthManagerService.apk: Suppressed SSRM debug dialog popup")
-        except Exception as e:
-            logger.warn(f"Failed to patch SDHMS apk: {e}")
-
-    librepods_apk_src = base_dir / "librepods" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
-    if not librepods_apk_src.exists():
-        librepods_apk_src = base_dir / "input" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
-    if not librepods_apk_src.exists():
-        librepods_apk_src = base_dir / ".." / "librepods" / "LibrePods-FOSS-v1.0.4-100040301-release.apk"
-    if librepods_apk_src.exists():
-        for dest_priv in [sys_root / "system/priv-app", prod_root / "priv-app"]:
-            if dest_priv.exists():
-                librepods_dir = dest_priv / "LibrePods"
-                librepods_dir.mkdir(parents=True, exist_ok=True)
-                librepods_apk_dst = librepods_dir / "LibrePods.apk"
-                shutil.copyfile(librepods_apk_src, librepods_apk_dst)
-                librepods_apk_dst.chmod(0o644)
-
-        perm_content = '''<?xml version="1.0" encoding="utf-8"?>
-<!-- LibrePods privileged permissions -->
-<permissions>
-    <privapp-permissions package="me.kavishdevar.librepods">
-        <permission name="android.permission.BLUETOOTH_PRIVILEGED" />
-        <permission name="android.permission.MODIFY_PHONE_STATE" />
-        <permission name="android.permission.LOCAL_MAC_ADDRESS" />
-        <permission name="android.permission.INTERACT_ACROSS_USERS" />
-    </privapp-permissions>
-</permissions>
-'''
-        for pdir in [sys_root / "system/etc/permissions", prod_root / "etc/permissions"]:
-            if pdir.exists():
-                pfile = pdir / "privapp-permissions-librepods.xml"
-                pfile.write_text(perm_content, encoding="utf-8")
-                pfile.chmod(0o644)
-
-        # Allow LibrePods in Samsung PackageManager preload allowlist (PMRune.PM_ALLOWED_SYSTEM_PRELOAD_APPS)
-        for sdir in [sys_root / "system/etc/sysconfig", prod_root / "etc/sysconfig"]:
-            if sdir.exists():
-                preload_xml = sdir / "allowed-system-preload-apps.xml"
-                if preload_xml.exists():
-                    ptext = preload_xml.read_text(encoding="utf-8", errors="ignore")
-                    if 'package="me.kavishdevar.librepods"' not in ptext:
-                        ptext = ptext.replace("</config>", "    <allowed-system-preload package=\"me.kavishdevar.librepods\"/>\n</config>")
-                        preload_xml.write_text(ptext, encoding="utf-8")
-                standalone_preload = sdir / "allowed-system-preload-librepods.xml"
-                standalone_preload.write_text(
-                    '<?xml version="1.0" encoding="utf-8"?>\n'
-                    '<config>\n'
-                    '    <allowed-system-preload package="me.kavishdevar.librepods" />\n'
-                    '</config>\n',
-                    encoding="utf-8"
-                )
-                standalone_preload.chmod(0o644)
-
-        logger.success("  [-] Bundled LibrePods APK, permissions & allowed-system-preload entries")
-
-    # =========================================================================
-    # 11b. Install One UI 9 Core Utilities (from donor preload)
-    # =========================================================================
-    donor_preload = Path(context.get("work_dir", base_dir / "work")) / "donor_preload"
-
-    PRELOAD_TARGETS = [
-        ("apps/ClockPackage", "ClockPackage", "com.sec.android.app.clockpackage"),
-        ("apps/SecCalculator_R", "SecCalculator_R", "com.sec.android.app.popupcalculator"),
-        ("apps/SamsungCalendar", "SamsungCalendar", "com.samsung.android.calendar"),
-        ("apps/VoiceNote_5.0", "VoiceNote_5.0", "com.sec.android.app.voicenote"),
-        ("apps/SmartReminder", "SmartReminder", "com.samsung.android.app.reminder"),
-    ]
-
-    installed_packages = []
-    for rel_src, app_folder, pkg_name in PRELOAD_TARGETS:
-        apk_src = donor_preload / rel_src / f"{app_folder}.apk"
-        if not apk_src.exists():
-            continue
-
-        target_dir = sys_root / "system" / "app" / app_folder
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target_apk = target_dir / f"{app_folder}.apk"
-        shutil.copy2(apk_src, target_apk)
-        target_apk.chmod(0o644)
-
-        # Extract native arm64 libraries if bundled in APK
-        try:
-            with zipfile.ZipFile(target_apk, "r") as z_apk:
-                for z_info in z_apk.infolist():
-                    if z_info.filename.startswith("lib/arm64-v8a/") and z_info.filename.endswith(".so"):
-                        so_name = Path(z_info.filename).name
-                        lib_dir = target_dir / "lib" / "arm64"
-                        lib_dir.mkdir(parents=True, exist_ok=True)
-                        dst_so = lib_dir / so_name
-                        dst_so.write_bytes(z_apk.read(z_info))
-                        dst_so.chmod(0o644)
-        except Exception as e:
-            logger.warn(f"Failed to check native libs for {app_folder}: {e}")
-
-        installed_packages.append(pkg_name)
-        logger.success(f"  [-] Installed core utility app: {app_folder} -> /system/app/{app_folder}")
-
-    # Clean up any removed theme artifacts if left in filesystem
-    for stale_app in ["COS_Q5_Thom_Browne_Edition_Theme", "thom_browne_1.1_33_20210707.133-release", "ArialNarrowProRegular"]:
-        stale_dir = sys_root / "system" / "app" / stale_app
-        if stale_dir.exists():
-            shutil.rmtree(stale_dir, ignore_errors=True)
-            logger.info(f"  [-] Cleaned up removed theme app: /system/app/{stale_app}")
-
-    stale_wp = sys_root / "system" / "etc" / "common" / "wallpaper"
-    if stale_wp.exists():
-        shutil.rmtree(stale_wp, ignore_errors=True)
-        logger.info("  [-] Cleaned up /system/etc/common/wallpaper")
-
-    # Register allowed-system-preload XML entries
-    if installed_packages:
-        for sdir in [sys_root / "system/etc/sysconfig", prod_root / "etc/sysconfig"]:
-            if not sdir.exists():
-                continue
-            preload_xml = sdir / "allowed-system-preload-apps.xml"
-            if preload_xml.exists():
-                ptext = preload_xml.read_text(encoding="utf-8", errors="ignore")
-                for pkg in installed_packages:
-                    if f'package="{pkg}"' not in ptext:
-                        ptext = ptext.replace("</config>", f'    <allowed-system-preload package="{pkg}"/>\n</config>')
-                preload_xml.write_text(ptext, encoding="utf-8")
-
-            # Clean up old single-app XML if present
-            (sdir / "allowed-system-preload-clockpackage.xml").unlink(missing_ok=True)
-
-            standalone_xml = sdir / "allowed-system-preload-neva.xml"
-            xml_lines = ['<?xml version="1.0" encoding="utf-8"?>\n<config>\n']
-            for pkg in installed_packages:
-                xml_lines.append(f'    <allowed-system-preload package="{pkg}" />\n')
-            xml_lines.append('</config>\n')
-            standalone_xml.write_text("".join(xml_lines), encoding="utf-8")
-            standalone_xml.chmod(0o644)
-
-    # =========================================================================
-    # 12. Floating Feature & CSC Feature Injection
-    # =========================================================================
-    logger.info("  [*] Injecting One UI floating and CSC features...")
-    xml_files = list(fs_dir.glob("**/floating_feature.xml")) + list(fs_dir.glob("**/cscfeature.xml"))
-    for xml in xml_files:
-        for k, v in config.get("floating_features", {}).items():
-            inject_xml_feature(xml, k, v)
-
-    # =========================================================================
-    # 13. macOS Artifact Sanitization
+    # 11. macOS Artifact Sanitization
     # =========================================================================
     logger.info("  [*] Sanitizing macOS metadata files (.DS_Store, ._*)...")
     for pattern in ["**/.DS_Store", "**/._*"]:

@@ -1,6 +1,0 @@
-id=signature
-name=Custom Platform Signature Bypass
-author=Neva Team
-description=Enables PackageManagerService to accept custom-signed system packages (like SecSettings.apk) with system UID
-version=1.0
-order=30
