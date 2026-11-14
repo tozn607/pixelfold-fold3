@@ -19,6 +19,7 @@ __pycache__/
 work/
 output/
 input/
+mysticgsi/
 .neva_checkpoint.json
 
 # Intermediate / extracted boot artifacts
