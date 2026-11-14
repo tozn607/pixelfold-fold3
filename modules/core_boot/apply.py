@@ -1071,13 +1071,22 @@ rt_tgsigqueueinfo: 1
             if uid0_marker in init_text:
                 init_text = init_text.replace(uid0_marker, uid0_marker + subtree_writes, 1)
 
-        # Remove reboot_on_failure from boringssl self test
+        # Remove reboot_on_failure from boringssl self test in init.rc and dedicated boringssl .rc files
         init_text = re.sub(
             r'^[ \t]*reboot_on_failure[ \t]+reboot,boringssl-self-check-failed',
             r'    # reboot_on_failure reboot,boringssl-self-check-failed',
             init_text,
             flags=re.MULTILINE
         )
+        for rc_root in [sys_root / "system/etc/init", sys_root / "system_ext/etc/init", vendor_root / "etc/init"]:
+            if rc_root.exists():
+                for b_rc in rc_root.glob("**/boringssl_self_test*.rc"):
+                    patch_file_content(
+                        b_rc,
+                        r'^[ \t]*reboot_on_failure[ \t]+reboot,boringssl-self-check-failed',
+                        r'    # reboot_on_failure reboot,boringssl-self-check-failed',
+                    )
+                    logger.success(f"  [-] Disabled reboot_on_failure in {b_rc.name}")
 
         # Ensure bpfloader execution in on load-bpf-programs
         init_text = re.sub(
