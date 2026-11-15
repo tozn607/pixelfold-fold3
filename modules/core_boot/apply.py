@@ -1363,6 +1363,33 @@ rt_tgsigqueueinfo: 1
             logger.warn(f"  [!] Failed to normalize {mac_xml}: {e}")
 
     # =========================================================================
+    # 7c. Ensure all android.app.admin.metadata.*Policies are in preloaded-classes
+    # =========================================================================
+    # Without a precompiled boot-framework.art, Zygote only initializes classes
+    # listed in /system/etc/preloaded-classes; missing policy grouping classes
+    # crash DevicePolicyManagerService with "Policy identifier ... could not be found".
+    preloaded_file = sys_root / "system/etc/preloaded-classes"
+    if preloaded_file.exists():
+        preloaded_lines = preloaded_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+        existing_classes = set(preloaded_lines)
+        required_policy_classes = [
+            "android.app.admin.metadata.AdvancedSecurityOverridesPolicies$$ExternalSyntheticLambda0",
+            "android.app.admin.metadata.AdvancedSecurityOverridesPolicies",
+            "android.app.admin.metadata.CrossDevicePolicies$$ExternalSyntheticLambda0",
+            "android.app.admin.metadata.CrossDevicePolicies",
+        ]
+        missing_classes = [c for c in required_policy_classes if c not in existing_classes]
+        if missing_classes:
+            anchor = "android.app.admin.metadata.GeneratedPolicyMetadata"
+            if anchor in preloaded_lines:
+                idx = preloaded_lines.index(anchor) + 1
+                preloaded_lines[idx:idx] = missing_classes
+            else:
+                preloaded_lines.extend(missing_classes)
+            preloaded_file.write_text("\n".join(preloaded_lines) + "\n", encoding="utf-8")
+            logger.success(f"  [-] Added {len(missing_classes)} missing DevicePolicy metadata classes to preloaded-classes")
+
+    # =========================================================================
     # 8. Enable early ADB in vendor init.qcom.usb.rc
     # =========================================================================
     qcom_usb_rc = vendor_root / "etc/init/hw/init.qcom.usb.rc"
