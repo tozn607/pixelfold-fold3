@@ -86,8 +86,6 @@
       "product/priv-app/BetaFeedback*",
       "product/priv-app/WfcActivation*",
       "product/priv-app/DevicePolicyPrebuilt*",
-      "product/priv-app/Euicc*",
-      "system_ext/priv-app/Euicc*",
       "system_ext/priv-app/MyVerizonServices*",
       "system_ext/priv-app/YadaYada*",
       "system/app/Stk*",
