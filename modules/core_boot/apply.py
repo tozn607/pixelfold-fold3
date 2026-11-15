@@ -986,15 +986,21 @@ rt_tgsigqueueinfo: 1
             payload_path.write_bytes(payload)
             outdir = tmpdir_resolv / "ext"
             res = subprocess.run(
-                [str(sevenzip_bin), "x", "-y", str(payload_path), "lib64/libnetd_resolv.so", f"-o{outdir}"],
+                [
+                    str(sevenzip_bin), "x", "-y", str(payload_path),
+                    "lib64/libnetd_resolv.so", "lib64/libresolvrs_doh_ffi.so",
+                    f"-o{outdir}",
+                ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
-            cand = outdir / "lib64" / "libnetd_resolv.so"
-            if res.returncode in (0, 1) and cand.exists():
-                dest = sys_root / "system/lib64/libnetd_resolv.so"
-                shutil.copy2(cand, dest)
-                dest.chmod(0o644)
-                logger.success("  [-] Installed donor Android 17 libnetd_resolv.so from com.google.android.tethering.apex into /system/lib64")
+            if res.returncode in (0, 1):
+                for lib_name in ("libnetd_resolv.so", "libresolvrs_doh_ffi.so"):
+                    cand = outdir / "lib64" / lib_name
+                    if cand.exists():
+                        dest = sys_root / "system/lib64" / lib_name
+                        shutil.copy2(cand, dest)
+                        dest.chmod(0o644)
+                        logger.success(f"  [-] Installed donor Android 17 {lib_name} from com.google.android.tethering.apex into /system/lib64")
         finally:
             shutil.rmtree(tmpdir_resolv, ignore_errors=True)
 
