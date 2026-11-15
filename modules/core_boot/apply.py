@@ -15,6 +15,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -375,6 +376,272 @@ def build_ringbuf_shim_lib(capex, bin_dir, logger):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _find_java_for_signapk():
+    """Return a Java 25+ executable capable of running bin/signapk.jar, or None."""
+    candidates = [
+        "/opt/homebrew/Cellar/openjdk/27.0.1.0.3/libexec/openjdk.jdk/Contents/Home/bin/java",
+        "/opt/homebrew/opt/openjdk/bin/java",
+        shutil.which("java"),
+    ]
+    for cand in candidates:
+        if cand and Path(cand).exists():
+            return str(cand)
+    return None
+
+
+def _pack_apex_zip(zip_dir, out_zip):
+    """Pack an APEX directory with 4KB-aligned ZIP_STORED payload/pubkey entries."""
+    stored_names = {"apex_payload.img", "apex_pubkey", "assets/NOTICE.html.gz", "resources.arsc"}
+    priority = ["apex_payload.img", "apex_pubkey", "assets/NOTICE.html.gz", "resources.arsc"]
+    all_files = sorted(
+        str(p.relative_to(zip_dir)).replace(os.sep, "/")
+        for p in zip_dir.rglob("*")
+        if p.is_file() and not p.relative_to(zip_dir).parts[0] == "META-INF"
+    )
+    ordered = [n for n in priority if n in all_files] + [n for n in all_files if n not in priority]
+    with zipfile.ZipFile(out_zip, "w") as zout:
+        for rel in ordered:
+            data = (zip_dir / rel).read_bytes()
+            zi = zipfile.ZipInfo(rel)
+            if rel in stored_names:
+                zi.compress_type = zipfile.ZIP_STORED
+                cur_off = zout.fp.tell()
+                base = cur_off + 30 + len(rel.encode("utf-8"))
+                pad = (4096 - (base % 4096)) % 4096
+                zi.extra = b"\x00" * pad
+                zout.writestr(zi, data, compress_type=zipfile.ZIP_STORED)
+            else:
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zout.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def _sanitize_erofs_configs_for_ext4(raw_fs_cfg, raw_fc, fs_cfg_out, fc_out):
+    """Strip extract.erofs apex_payload/ prefixes for e2fsdroid root mount '/'."""
+    clean_fs = []
+    for line in raw_fs_cfg.splitlines():
+        if not line.strip() or line.startswith("apex_payload/ "):
+            continue
+        clean_fs.append(line[len("apex_payload/"):] if line.startswith("apex_payload/") else line)
+    fs_cfg_out.write_text("\n".join(clean_fs) + "\n", encoding="utf-8")
+
+    clean_fc = []
+    for line in raw_fc.splitlines():
+        if not line.strip() or line.startswith("/apex_payload ") or line.startswith("/apex_payload/ "):
+            continue
+        clean_fc.append(line[len("/apex_payload"):] if line.startswith("/apex_payload/") else line)
+    fc_out.write_text("\n".join(clean_fc) + "\n", encoding="utf-8")
+
+
+def _repack_erofs_apex_to_ext4(apex_path, bin_dir, base_dir, logger):
+    """Convert an EROFS apex_payload.img inside an .apex package into AVB-signed ext4."""
+    with zipfile.ZipFile(apex_path, "r") as zin:
+        if "apex_payload.img" not in zin.namelist():
+            return False
+        with zin.open("apex_payload.img") as pf:
+            hdr = pf.read(2048)
+    if len(hdr) < 0x404 or struct.unpack_from("<I", hdr, 0x400)[0] != 0xE0F5E1E2:
+        return False
+
+    avbtool = base_dir / "mysticgsi/tools/avb/avbtool.py"
+    if not avbtool.exists():
+        avbtool = bin_dir / "avbtool"
+    avb_key = base_dir / "security/avb/testkey_rsa4096.pem"
+    alg = "SHA256_RSA4096"
+    if not avb_key.exists():
+        avb_key = base_dir / "mysticgsi/tools/avb/testkey_rsa2048.pem"
+        alg = "SHA256_RSA2048"
+
+    with tempfile.TemporaryDirectory() as td_str:
+        td = Path(td_str)
+        zip_dir = td / "zip"
+        with zipfile.ZipFile(apex_path, "r") as zin:
+            zin.extractall(zip_dir)
+
+        orig_payload = zip_dir / "apex_payload.img"
+        info_out = subprocess.check_output(
+            [sys.executable, str(avbtool), "info_image", "--image", str(orig_payload)],
+            text=True,
+        )
+        m_key = re.search(r"Prop:\s+apex\.key\s+->\s+'([^']+)'", info_out)
+        m_salt = re.search(r"Salt:\s+([0-9a-fA-F]+)", info_out)
+        apex_key = m_key.group(1) if m_key else apex_path.stem
+
+        erofs_out = td / "erofs"
+        subprocess.run(
+            [str(bin_dir / "extract.erofs"), "-i", str(orig_payload), "-x", "-o", str(erofs_out)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        payload_fs = erofs_out / "apex_payload"
+        fs_cfg = td / "fs_config"
+        fc_file = td / "file_contexts"
+        _sanitize_erofs_configs_for_ext4(
+            (erofs_out / "config/apex_payload_fs_config").read_text(encoding="utf-8", errors="ignore"),
+            (erofs_out / "config/apex_payload_file_contexts").read_text(encoding="utf-8", errors="ignore"),
+            fs_cfg,
+            fc_file,
+        )
+
+        entries = list(payload_fs.rglob("*"))
+        total_bytes = sum(
+            ((f.stat().st_size + 4095) // 4096) * 4096
+            for f in entries
+            if f.is_file() and not f.is_symlink()
+        )
+        inodes = max(256, len(entries) + 128)
+        slack = max(8 * 1024 * 1024, total_bytes // 16)
+        fs_size = ((total_bytes + slack + 4095) // 4096) * 4096
+
+        new_payload = td / "new_payload.img"
+        subprocess.run(
+            [
+                str(bin_dir / "mke2fs"),
+                "-O", "^has_journal",
+                "-N", str(inodes),
+                "-L", "apex_payload",
+                "-b", "4096",
+                "-M", "/",
+                "-m", "0",
+                "-t", "ext4",
+                str(new_payload),
+                str(fs_size // 4096),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            [
+                str(bin_dir / "e2fsdroid"),
+                "-e",
+                "-f", str(payload_fs),
+                "-C", str(fs_cfg),
+                "-S", str(fc_file),
+                "-a", "/",
+                str(new_payload),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        part_size = fs_size + max(4 * 1024 * 1024, ((fs_size // 64 + 4095) // 4096) * 4096)
+        avb_cmd = [
+            sys.executable, str(avbtool), "add_hashtree_footer",
+            "--image", str(new_payload),
+            "--partition_size", str(part_size),
+            "--partition_name", "apex_payload",
+            "--key", str(avb_key),
+            "--algorithm", alg,
+            "--hash_algorithm", "sha256",
+            "--prop", f"apex.key:{apex_key}",
+            "--do_not_generate_fec",
+        ]
+        if m_salt:
+            avb_cmd.extend(["--salt", m_salt.group(1)])
+        subprocess.run(avb_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [sys.executable, str(avbtool), "verify_image", "--image", str(new_payload), "--key", str(avb_key)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            [
+                sys.executable, str(avbtool), "extract_public_key",
+                "--key", str(avb_key),
+                "--output", str(zip_dir / "apex_pubkey"),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        new_payload.replace(orig_payload)
+
+        unaligned = td / "unaligned.apex"
+        repacked = td / "repacked.apex"
+        _pack_apex_zip(zip_dir, unaligned)
+
+        java_bin = _find_java_for_signapk()
+        signapk_jar = bin_dir / "signapk.jar"
+        cert_pem = base_dir / "security/aosp_testkey.x509.pem"
+        key_pk8 = base_dir / "security/aosp_testkey.pk8"
+        if java_bin and signapk_jar.exists() and cert_pem.exists() and key_pk8.exists():
+            subprocess.run(
+                [
+                    java_bin, "-jar", str(signapk_jar),
+                    "-a", "4096",
+                    str(cert_pem), str(key_pk8),
+                    str(unaligned), str(repacked),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            repacked = unaligned
+
+        with zipfile.ZipFile(repacked, "r") as zcheck:
+            pinfo = zcheck.getinfo("apex_payload.img")
+            data_off = pinfo.header_offset + 30 + len(pinfo.filename.encode("utf-8")) + len(pinfo.extra)
+            if pinfo.compress_type != zipfile.ZIP_STORED or data_off % 4096 != 0:
+                raise RuntimeError(
+                    f"APEX alignment check failed for {apex_path.name}: "
+                    f"compress={pinfo.compress_type}, offset={data_off}"
+                )
+            with zcheck.open("apex_payload.img") as pf:
+                ext4_hdr = pf.read(2048)
+            if struct.unpack_from("<H", ext4_hdr, 0x438)[0] != 0xEF53:
+                raise RuntimeError(f"APEX ext4 magic check failed for {apex_path.name}")
+
+        shutil.copy2(repacked, apex_path)
+        logger.success(
+            f"  [-] Converted EROFS APEX to AVB-signed ext4 ({alg}): {apex_path.name}"
+        )
+        return True
+
+
+def _install_fallback_icu_libs(sys_root, bin_dir, logger):
+    """Extract ICU libraries from com.android.i18n.apex into /system/lib64 (and /system/lib) as linker fallback."""
+    i18n_apex = sys_root / "system/apex/com.android.i18n.apex"
+    imgkit_bin = bin_dir / "imgkit"
+    if not i18n_apex.exists() or not imgkit_bin.exists():
+        return
+    icu_names = ("libandroidicu.so", "libicui18n.so", "libicuuc.so")
+    with tempfile.TemporaryDirectory() as td_str:
+        td = Path(td_str)
+        payload = td / "apex_payload.img"
+        with zipfile.ZipFile(i18n_apex, "r") as z:
+            if "apex_payload.img" not in z.namelist():
+                return
+            payload.write_bytes(z.read("apex_payload.img"))
+        unpacked = td / "unpacked"
+        subprocess.run(
+            [str(imgkit_bin), "unpack", "-i", str(payload), "-o", str(unpacked), "-l", "0"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        root_dir = unpacked / "apex_payload"
+        if not root_dir.exists():
+            root_dir = unpacked
+        copied = []
+        for lib_arch in ("lib64", "lib"):
+            dst_dir = sys_root / "system" / lib_arch
+            if not dst_dir.exists():
+                continue
+            for name in icu_names:
+                src = root_dir / lib_arch / name
+                if src.exists():
+                    dst = dst_dir / name
+                    shutil.copy2(src, dst)
+                    dst.chmod(0o644)
+                    copied.append(f"{lib_arch}/{name}")
+        if copied:
+            logger.success(f"  [-] Installed fallback ICU libs from com.android.i18n.apex: {', '.join(copied)}")
+
+
 def apply(context):
     fs_dir = Path(context["fs_dir"])
     base_dir = Path(context["base_dir"])
@@ -594,6 +861,37 @@ rt_tgsigqueueinfo: 1
     if vold_rc.exists():
         patch_file_content(vold_rc, r'^\s*reboot_on_failure\s+reboot,vold-failed\s*$', '# reboot_on_failure reboot,vold-failed')
         logger.success("  [-] Disabled reboot_on_failure in vold.rc")
+
+    # Convert EROFS-payload APEXes (incompatible with Linux 5.4 compr_cfgs) to AVB-signed ext4
+    apex_dirs = [
+        sys_root / "system/apex",
+        sys_root / "system_ext/apex",
+        fs_dir / "system_ext/system_ext/apex",
+        fs_dir / "system_ext/apex",
+        prod_root / "apex",
+        vendor_root / "apex",
+    ]
+    seen_apex = set()
+    converted_apex = 0
+    for adir in apex_dirs:
+        if not adir.exists():
+            continue
+        for apex_file in sorted(adir.glob("*.apex")):
+            resolved = apex_file.resolve()
+            if resolved in seen_apex:
+                continue
+            seen_apex.add(resolved)
+            if _repack_erofs_apex_to_ext4(apex_file, bin_dir, base_dir, logger):
+                converted_apex += 1
+    if converted_apex:
+        logger.info(f"  [*] Converted {converted_apex} EROFS APEX package(s) to ext4 for Linux 5.4")
+
+    # Install fallback ICU libs for keystore2/libsqlite and disable critical fatal reboot
+    _install_fallback_icu_libs(sys_root, bin_dir, logger)
+    keystore2_rc = sys_root / "system/etc/init/keystore2.rc"
+    if keystore2_rc.exists():
+        patch_file_content(keystore2_rc, r'^([ \t]*)(critical\b.*)$', r'\1# \2')
+        logger.success("  [-] Patched keystore2.rc: commented out critical fatal-reboot flag")
 
     # Install bpffake binary to /system/bin/bpfloader
     bpfloader_bin = sys_root / "system/bin/bpfloader"
