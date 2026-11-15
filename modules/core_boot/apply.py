@@ -577,12 +577,17 @@ rt_tgsigqueueinfo: 1
         patch_file_content(netd_rc, r'^\s*onrestart restart zygote.*$', '# onrestart restart zygote (disabled to prevent zygote bootloop)')
         patch_file_content(netd_rc, r'^\s*updatable\s*$', '# updatable (disabled to prevent watchdog kill)')
         patch_file_content(netd_rc, r'^\s*reboot_on_failure\s+reboot,netd1shot-fail\s*$', '# reboot_on_failure reboot,netd1shot-fail')
-        patch_file_content(netd_rc, r'service netd /system/bin/netd\n\s+disabled', 'service netd /system/bin/netd\n    # disabled (auto-started with class main)')
+        # Keep/restore 'disabled' on service netd so class_start main never starts netd before bpfloader
+        patch_file_content(
+            netd_rc,
+            r'service netd /system/bin/netd\n\s*# disabled[^\n]*',
+            'service netd /system/bin/netd\n    disabled # only started once bpf programs are loaded',
+        )
         nrc_text = netd_rc.read_text(encoding="utf-8")
         if "on property:bpf.progs_loaded=1" not in nrc_text:
             nrc_text += "\non load-bpf-programs\n    start netd\n\non property:bpf.progs_loaded=1\n    start netd\n"
             netd_rc.write_text(nrc_text, encoding="utf-8")
-        logger.success("  [-] Patched netd.rc: enabled netd service and added load-bpf-programs triggers")
+        logger.success("  [-] Patched netd.rc: preserved disabled until load-bpf-programs triggers")
 
     # Disable reboot_on_failure in vold.rc
     vold_rc = sys_root / "system/etc/init/vold.rc"
@@ -710,12 +715,26 @@ rt_tgsigqueueinfo: 1
             "    trigger load-bpf-programs\n    setprop bpf.progs_loaded 1\n    setprop bpf.progs_loaded.netd 1\n    start netd\n",
             init_text
         )
+        corrupted_comment = (
+            "# that they can be chown'd to system:system later on boot\n"
+            "    setprop persist.sys.usb.config adb\n"
+            "    setprop sys.usb.config adb\n"
+            "    start netd\n"
+        )
+        if corrupted_comment in init_text:
+            init_text = init_text.replace(
+                corrupted_comment,
+                "# that they can be chown'd to system:system later on boot\n",
+            )
         init_text = init_text.replace("setprop persist.sys.usb.config mtp,adb", "setprop persist.sys.usb.config adb")
         init_text = init_text.replace("setprop sys.usb.config mtp,adb", "setprop sys.usb.config adb")
-        if "setprop sys.usb.config adb" not in init_text:
-            init_text = init_text.replace(
-                "on boot\n",
-                "on boot\n    setprop persist.sys.usb.config adb\n    setprop sys.usb.config adb\n    start netd\n"
+        if not re.search(r'^on boot\n\s+setprop persist\.sys\.usb\.config adb', init_text, flags=re.MULTILINE):
+            init_text = re.sub(
+                r'^on boot\n',
+                'on boot\n    setprop persist.sys.usb.config adb\n    setprop sys.usb.config adb\n    start netd\n',
+                init_text,
+                count=1,
+                flags=re.MULTILINE,
             )
 
         init_text = re.sub(
