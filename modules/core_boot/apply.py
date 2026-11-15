@@ -1064,12 +1064,17 @@ rt_tgsigqueueinfo: 1
                 "\n# NEVA persistent boot logger to /cache/neva/boot.log\n"
                 "service neva_bootlog /system/bin/sh -c \"rm -f /cache/neva/boot.log; "
                 "/system/bin/logcat -b all -v threadtime -f /cache/neva/boot.log & "
-                "while true; do /system/bin/getprop > /cache/neva/props.txt; sleep 2; done\"\n"
+                "while true; do /system/bin/getprop > /cache/neva/props.txt; /system/bin/sleep 2 || break; done\"\n"
                 "    user shell\n"
                 "    group shell log readproc system cache\n"
                 "    seclabel u:r:shell:s0\n"
                 "    disabled\n"
                 "    oneshot\n"
+            )
+        else:
+            init_text = init_text.replace(
+                "while true; do /system/bin/getprop > /cache/neva/props.txt; sleep 2; done",
+                "while true; do /system/bin/getprop > /cache/neva/props.txt; /system/bin/sleep 2 || break; done",
             )
 
         with open(main_init_rc, "w", encoding="utf-8") as f:
