@@ -611,11 +611,27 @@ def apply(context):
                         shutil.copy2(src_cfg, dst_cfg)
                     logger.success(f"  [-] Restored Fold 3 config: system/etc/{cfg_name}")
 
-    # 2b. Remove conflicting Pixel donor display configs and inject Treble GSI overlays
+    # 2b. Remove conflicting Pixel donor display configs, install Fold 3 overlays,
+    #     and configure 120Hz DisplayDeviceConfig for inner (port 130) & cover (port 131) panels
     donor_disp = prod_root / "etc" / "displayconfig"
     if donor_disp.exists():
         shutil.rmtree(donor_disp, ignore_errors=True)
         logger.info("  [-] Removed conflicting Pixel donor product/etc/displayconfig")
+
+    vendor_disp_dir = vendor_root / "etc" / "displayconfig"
+    vendor_disp_dir.mkdir(parents=True, exist_ok=True)
+    disp_120hz_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<displayConfiguration>\n"
+        "    <refreshRate>\n"
+        "        <defaultRefreshRate>120</defaultRefreshRate>\n"
+        "        <defaultPeakRefreshRate>120</defaultPeakRefreshRate>\n"
+        "    </refreshRate>\n"
+        "</displayConfiguration>\n"
+    )
+    for port in (130, 131):
+        (vendor_disp_dir / f"display_port_{port}.xml").write_text(disp_120hz_xml, encoding="utf-8")
+    logger.success("  [-] Configured 120Hz defaultRefreshRate/defaultPeakRefreshRate in vendor/etc/displayconfig/display_port_130/131.xml")
 
     base_dir = Path(context["base_dir"])
     overlay_src_dir = base_dir / "assets" / "overlays"
