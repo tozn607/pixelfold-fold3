@@ -117,7 +117,7 @@ RET_ARM64 = 0xD65F03C0
 
 
 def patch_bpfloader_stubs(bpfloader_path, logger):
-    """Rewrite the fake loader's shared BPF stub template to return 0."""
+    """Rewrite the fake loader's shared BPF stub template and A17 map defs."""
     path = Path(bpfloader_path)
     if not path.exists():
         logger.warn(f"  [!] {path} not found; skipping BPF stub patch")
@@ -133,6 +133,30 @@ def patch_bpfloader_stubs(bpfloader_path, logger):
             "cellular data may still be rejected by netd's bw_penalty_box"
         )
         return False
+
+    # Android 17 netd.o changed ingress_discard_map value_size from 8 to 4 bytes
+    if (
+        len(data) > 0x210
+        and data[0xA7C:0xA7C + 52] == b"/sys/fs/bpf/netd_shared/map_netd_ingress_discard_map"
+        and struct.unpack_from("<4I", data, 0x200) == (1, 16, 8, 100)
+    ):
+        struct.pack_into("<I", data, 0x208, 4)
+        logger.success("  [-] Patched bpfloader map_netd_ingress_discard_map value_size 8 -> 4 (A17)")
+
+    # Android 17 BpfNetMaps (isAtLeastC) requires map_netd_loopback_permission_enabled_map
+    # Repurpose the unused Samsung map_tosMarker_tos_policy_mobile_map slot at 0x14410 / 0x14788
+    old_slot = b"/sys/fs/bpf/netd_shared/map_tosMarker_tos_policy_mobile_map\x00"
+    new_slot = b"/sys/fs/bpf/netd_shared/map_netd_loopback_permission_enabled_map\x00"
+    if (
+        len(data) >= 0x147D4
+        and data[0x14788:0x14788 + len(old_slot)] == old_slot
+        and struct.unpack_from("<5I", data, 0x14410)
+        == (0x10001BCA, 0x52800020, 0x52800081, 0x52800082, 0x52808003)
+    ):
+        struct.pack_into("<5I", data, 0x14410, 0x10001BCA, 0x52800040, 0x52800081, 0x52800022, 0x52800023)
+        data[0x14788:0x147D4] = new_slot.ljust(0x147D4 - 0x14788, b"\x00")
+        logger.success("  [-] Patched bpfloader to create map_netd_loopback_permission_enabled_map (A17)")
+
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "wb") as f:
         f.write(data)
