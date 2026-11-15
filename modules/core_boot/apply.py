@@ -493,7 +493,7 @@ def _repack_erofs_apex_to_ext4(apex_path, bin_dir, base_dir, logger):
         slack = max(8 * 1024 * 1024, total_bytes // 16)
         fs_size = ((total_bytes + slack + 4095) // 4096) * 4096
 
-        new_payload = td / "new_payload.img"
+        new_payload = td / "apex_payload.img"
         subprocess.run(
             [
                 str(bin_dir / "mke2fs"),
@@ -531,7 +531,7 @@ def _repack_erofs_apex_to_ext4(apex_path, bin_dir, base_dir, logger):
             sys.executable, str(avbtool), "add_hashtree_footer",
             "--image", str(new_payload),
             "--partition_size", str(part_size),
-            "--partition_name", "apex_payload",
+            "--partition_name", "",
             "--key", str(avb_key),
             "--algorithm", alg,
             "--hash_algorithm", "sha256",
