@@ -86,6 +86,18 @@ def apply(context):
         (r"^ro\.product\.cpu\.abilist32=.*$", "ro.product.cpu.abilist32="),
     ]
 
+    # Strip generic/GSI system identity from Pixel factory system/build.prop
+    donor_codename = config.get("donor_device", {}).get("codename", "felix")
+    donor_name = config.get("donor_device", {}).get("name", "Pixel Fold")
+    system_identity_rules = [
+        (r"^ro\.product\.system\.device=generic$", f"ro.product.system.device={donor_codename}"),
+        (r"^ro\.product\.system\.model=Generic System$", f"ro.product.system.model={donor_name}"),
+        (r"^ro\.product\.system\.name=generic_system_google$", f"ro.product.system.name={donor_codename}"),
+        (r"google/generic_system_google/generic:", f"google/{donor_codename}/{donor_codename}:"),
+        (r"^ro\.build\.flavor=generic_system_google-user$", f"ro.build.flavor={donor_codename}-user"),
+        (r"^ro\.build\.description=generic_system_google-user ", f"ro.build.description={donor_codename}-user "),
+    ]
+
     # Extra vendor/system critical toggles to guarantee if in vendor/build.prop or system/build.prop
     zygote_abi_pairs = [
         ("ro.zygote", "zygote64"),
@@ -114,6 +126,9 @@ def apply(context):
         try:
             for pattern, replacement in global_in_place_rules:
                 patch_file_content(pf, pattern, replacement)
+            if not any(p in pf.parts for p in ("vendor", "odm")):
+                for pattern, replacement in system_identity_rules:
+                    patch_file_content(pf, pattern, replacement)
 
             # Vendor and odm run under vendor_init which cannot set build_prop (ro.neva.*);
             # still ensure ro.zygote / CPU ABI list / audio extension disable are set in vendor build.prop if needed.

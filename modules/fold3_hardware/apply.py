@@ -514,25 +514,27 @@ def apply(context):
         logger.info("  [-] Removed conflicting Pixel donor product/etc/displayconfig")
 
     base_dir = Path(context["base_dir"])
-    treble_overlay_dir = base_dir / "assets" / "overlays"
-    treble_overlays = [
-        "treble-overlay-tethering-nobpf.apk",
-        "treble-overlay-sec-ims.apk",
-        "treble-overlay-caf-ims.apk",
-        "treble-overlay-telephony-caf-ims.apk",
-        "treble-overlay-misc-spen-pointer.apk",
+    overlay_src_dir = base_dir / "assets" / "overlays"
+    overlay_files = [
+        ("treble-overlay-tethering-nobpf.apk", "q2q-overlay-tethering-nobpf.apk"),
+        ("treble-overlay-sec-ims.apk", "q2q-overlay-sec-ims.apk"),
+        ("treble-overlay-caf-ims.apk", "q2q-overlay-caf-ims.apk"),
+        ("treble-overlay-telephony-caf-ims.apk", "q2q-overlay-telephony-caf-ims.apk"),
+        ("treble-overlay-misc-spen-pointer.apk", "q2q-overlay-misc-spen-pointer.apk"),
     ]
-    if treble_overlay_dir.exists():
+    if overlay_src_dir.exists():
         dest_ov_dir = prod_root / "overlay"
         dest_ov_dir.mkdir(parents=True, exist_ok=True)
+        for stale in dest_ov_dir.glob("treble-overlay-*.apk"):
+            stale.unlink()
         ov_count = 0
-        for ov_name in treble_overlays:
-            src_ov = treble_overlay_dir / ov_name
+        for src_name, dst_name in overlay_files:
+            src_ov = overlay_src_dir / src_name
             if src_ov.exists():
-                shutil.copy2(src_ov, dest_ov_dir / ov_name)
+                shutil.copy2(src_ov, dest_ov_dir / dst_name)
                 ov_count += 1
         if ov_count:
-            logger.success(f"  [-] Installed {ov_count} Treble 17 GSI overlays into product/overlay")
+            logger.success(f"  [-] Installed {ov_count} Fold 3 compatibility overlays into product/overlay")
 
     # 3. VINTF manifest & VNDK v30 compatibility
     sysext_manifest = sys_root / "system_ext/etc/vintf/manifest.xml"

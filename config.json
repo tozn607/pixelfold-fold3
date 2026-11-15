@@ -102,7 +102,7 @@
     "ro.adb.secure=0",
     "ro.secure=0",
     "ro.debuggable=1",
-    "# === GSI & PIXEL COMPATIBILITY ===",
+    "# === PIXEL & FOLD 3 COMPATIBILITY ===",
     "ro.build.system_root_image=true",
     "ro.support_one_handed_mode=true",
     "persist.sys.binary_xml=false",
