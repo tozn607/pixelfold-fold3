@@ -655,6 +655,8 @@ def apply(context):
         ("treble-overlay-caf-ims.apk", "q2q-overlay-caf-ims.apk"),
         ("treble-overlay-telephony-caf-ims.apk", "q2q-overlay-telephony-caf-ims.apk"),
         ("treble-overlay-misc-spen-pointer.apk", "q2q-overlay-misc-spen-pointer.apk"),
+        ("q2q-overlay-framework.apk", "q2q-overlay-framework.apk"),
+        ("q2q-overlay-systemui.apk", "q2q-overlay-systemui.apk"),
     ]
     if overlay_src_dir.exists():
         dest_ov_dir = prod_root / "overlay"
@@ -838,6 +840,15 @@ def apply(context):
             # Clean up any bad legacy /dev/null permissions if previously injected
             patch_file_content(q2q_rc, r'^(.*system system /dev/null.*)$', r'# \1')
             patch_file_content(q2q_rc, r'^(.*chmod 0644 /dev/null.*)$', r'# \1')
+
+    q2q_disp_rc = vendor_root / "etc/init/q2q_display.rc"
+    q2q_disp_rc.parent.mkdir(parents=True, exist_ok=True)
+    q2q_disp_rc.write_text(
+        "on property:sys.boot_completed=1\n"
+        "    write /sys/class/sec/tsp/cmd aot_enable,1\n",
+        encoding="utf-8",
+    )
+    logger.success("  [-] Added vendor/etc/init/q2q_display.rc (enable tap-to-wake aot_enable on boot)")
 
     # 8. Safeguard framework RemoteDisplay against soft reboot on listener connection failure
     patch_framework_remote_display_safeguard(sys_root, logger)
