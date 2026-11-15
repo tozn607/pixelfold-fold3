@@ -1322,6 +1322,47 @@ rt_tgsigqueueinfo: 1
             logger.warn(f"  [!] secilc precompilation exited with code {res.returncode}: {res.stderr}")
 
     # =========================================================================
+    # 7b. Sanitize <package> tags in vendor/odm mac_permissions.xml for Android 17
+    # =========================================================================
+    # Android 17 SELinuxMMAC enables ignore_mac_permissions_package, causing <signer>
+    # stanzas that only contain <package><seinfo .../></package> to throw:
+    # IllegalStateException: Only seinfo tag XOR package tags are allowed within a signer stanza.
+    import xml.etree.ElementTree as ET
+    for mac_xml in [
+        vendor_root / "etc/selinux/vendor_mac_permissions.xml",
+        odm_root / "etc/selinux/odm_mac_permissions.xml",
+    ]:
+        if not mac_xml.exists():
+            continue
+        try:
+            tree = ET.parse(mac_xml)
+            root = tree.getroot()
+            fixed_signers = 0
+            for signer in list(root.findall("signer")):
+                pkgs = signer.findall("package")
+                if not pkgs:
+                    continue
+                if not signer.findall("seinfo"):
+                    promoted = None
+                    for pkg in pkgs:
+                        se = pkg.find("seinfo")
+                        if se is not None and se.get("value"):
+                            promoted = se.get("value")
+                            break
+                    if promoted:
+                        signer.append(ET.Element("seinfo", {"value": promoted}))
+                for pkg in pkgs:
+                    signer.remove(pkg)
+                if not signer.findall("seinfo"):
+                    root.remove(signer)
+                fixed_signers += 1
+            if fixed_signers > 0:
+                tree.write(mac_xml, encoding="utf-8", xml_declaration=True)
+                logger.success(f"  [-] Normalized {fixed_signers} <package> signer stanza(s) in {mac_xml.name} for Android 17 SELinuxMMAC")
+        except Exception as e:
+            logger.warn(f"  [!] Failed to normalize {mac_xml}: {e}")
+
+    # =========================================================================
     # 8. Enable early ADB in vendor init.qcom.usb.rc
     # =========================================================================
     qcom_usb_rc = vendor_root / "etc/init/hw/init.qcom.usb.rc"
