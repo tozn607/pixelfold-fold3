@@ -24,10 +24,14 @@ from engine.fs_utils import patch_file_content
 
 
 def _find_llvm_tool(name):
-    cand = Path("/opt/homebrew/opt/llvm/bin") / name
-    if cand.exists():
-        return str(cand)
-    return shutil.which(name) or shutil.which(name.replace("llvm-", ""))
+    found = shutil.which(name) or shutil.which(name.replace("llvm-", ""))
+    if found:
+        return found
+    for prefix in ("/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"):
+        cand = Path(prefix) / name
+        if cand.exists():
+            return str(cand)
+    return None
 
 
 def _get_elf_symbols(elf_path):
@@ -432,12 +436,16 @@ def build_ringbuf_shim_lib(capex, bin_dir, logger):
 
 
 def _find_java_for_signapk():
-    """Return a Java 25+ executable capable of running bin/signapk.jar, or None."""
-    candidates = [
-        "/opt/homebrew/Cellar/openjdk/27.0.1.0.3/libexec/openjdk.jdk/Contents/Home/bin/java",
+    """Return a Java executable capable of running bin/signapk.jar, or None."""
+    candidates = []
+    if os.environ.get("JAVA_HOME"):
+        candidates.append(str(Path(os.environ["JAVA_HOME"]) / "bin" / "java"))
+    candidates.extend([
         "/opt/homebrew/opt/openjdk/bin/java",
-        shutil.which("java"),
-    ]
+        "/usr/local/opt/openjdk/bin/java",
+    ])
+    candidates.extend(sorted(glob.glob("/opt/homebrew/Cellar/openjdk/*/libexec/openjdk.jdk/Contents/Home/bin/java"), reverse=True))
+    candidates.append(shutil.which("java"))
     for cand in candidates:
         if cand and Path(cand).exists():
             return str(cand)
@@ -497,13 +505,11 @@ def _repack_erofs_apex_to_ext4(apex_path, bin_dir, base_dir, logger):
     if len(hdr) < 0x404 or struct.unpack_from("<I", hdr, 0x400)[0] != 0xE0F5E1E2:
         return False
 
-    avbtool = base_dir / "mysticgsi/tools/avb/avbtool.py"
-    if not avbtool.exists():
-        avbtool = bin_dir / "avbtool"
+    avbtool = bin_dir / "avbtool"
     avb_key = base_dir / "security/avb/testkey_rsa4096.pem"
     alg = "SHA256_RSA4096"
     if not avb_key.exists():
-        avb_key = base_dir / "mysticgsi/tools/avb/testkey_rsa2048.pem"
+        avb_key = base_dir / "security/avb/testkey_rsa2048.pem"
         alg = "SHA256_RSA2048"
 
     with tempfile.TemporaryDirectory() as td_str:

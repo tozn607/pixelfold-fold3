@@ -514,7 +514,7 @@ def apply(context):
         logger.info("  [-] Removed conflicting Pixel donor product/etc/displayconfig")
 
     base_dir = Path(context["base_dir"])
-    treble_overlay_dir = base_dir / "mysticgsi" / "patches" / "all" / "17" / "product" / "overlay"
+    treble_overlay_dir = base_dir / "assets" / "overlays"
     treble_overlays = [
         "treble-overlay-tethering-nobpf.apk",
         "treble-overlay-sec-ims.apk",

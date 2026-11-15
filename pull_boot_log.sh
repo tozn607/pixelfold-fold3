@@ -85,9 +85,8 @@ if adb get-state >/dev/null 2>&1 || adb shell true >/dev/null 2>&1; then
                 | tail -n 160 >> "$OUT_FILE" || true
         fi
     fi
-elif [ -f "${OUT_DIR}/last_kmsg.txt" ] || [ -f "/Volumes/AndroidKitchen/last_kmsg.txt" ]; then
+elif [ -f "${OUT_DIR}/last_kmsg.txt" ]; then
     SRC_KMSG="${OUT_DIR}/last_kmsg.txt"
-    [ -f "$SRC_KMSG" ] || SRC_KMSG="/Volumes/AndroidKitchen/last_kmsg.txt"
     echo "[*] No ADB device online; filtering existing ${SRC_KMSG}..."
     echo -e "\n--- 1. INIT / SELINUX / KERNEL ERRORS ---" >> "$OUT_FILE"
     LC_ALL=C tr -cd '\11\12\15\40-\176' < "$SRC_KMSG" \

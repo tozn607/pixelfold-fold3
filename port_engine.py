@@ -32,6 +32,8 @@ import zipfile
 import tarfile
 import tempfile
 from pathlib import Path
+from engine.logger import Logger
+from engine.checkpoint import CheckpointManager
 
 # Paths
 BASE_DIR = Path(__file__).resolve().parent
@@ -87,86 +89,14 @@ def resolve_macos_alias(path: Path) -> Path:
     except Exception:
         pass
 
-    fallback = Path("/Volumes/AndroidKitchen/neva-working/input") / path.name
-    if fallback.exists():
-        return fallback
-
     return path
 
-
-class Logger:
-    HEADER = '\033[95m'
-    BLUE = '\033[94m'
-    CYAN = '\033[96m'
-    GREEN = '\033[92m'
-    WARNING = '\033[93m'
-    FAIL = '\033[91m'
-    ENDC = '\033[0m'
-    BOLD = '\033[1m'
-
-    @staticmethod
-    def info(msg):
-        print(f"{Logger.CYAN}[*]{Logger.ENDC} {msg}")
-
-    @staticmethod
-    def success(msg):
-        print(f"{Logger.GREEN}[+]{Logger.ENDC} {msg}")
-
-    @staticmethod
-    def warn(msg):
-        print(f"{Logger.WARNING}[!]{Logger.ENDC} {msg}")
-
-    @staticmethod
-    def error(msg):
-        print(f"{Logger.FAIL}[-]{Logger.ENDC} {msg}")
-
-    @staticmethod
-    def header(title):
-        line = "=" * 62
-        print(f"\n{Logger.HEADER}{Logger.BOLD}{line}")
-        print(f" {title}")
-        print(f"{line}{Logger.ENDC}")
-
-class CheckpointManager:
-    def __init__(self, filepath=CHECKPOINT_FILE):
-        self.filepath = filepath
-        self.state = self.load()
-
-    def load(self):
-        if self.filepath.exists():
-            try:
-                with open(self.filepath, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception as e:
-                Logger.warn(f"Failed to read checkpoint: {e}. Starting fresh.")
-        return {}
-
-    def is_done(self, stage_name):
-        return self.state.get(stage_name, {}).get("completed", False)
-
-    def mark_done(self, stage_name, details=None):
-        if stage_name not in self.state:
-            self.state[stage_name] = {}
-        self.state[stage_name]["completed"] = True
-        self.state[stage_name]["timestamp"] = time.time()
-        if details:
-            self.state[stage_name]["details"] = details
-        self.save()
-
-    def save(self):
-        with open(self.filepath, "w", encoding="utf-8") as f:
-            json.dump(self.state, f, indent=2)
-
-    def reset(self):
-        self.state = {}
-        if self.filepath.exists():
-            self.filepath.unlink()
 
 class PortEngine:
     def __init__(self, clean=False, force_step=None):
         self.clean = clean
         self.force_step = force_step
-        self.checkpoint = CheckpointManager()
+        self.checkpoint = CheckpointManager(CHECKPOINT_FILE)
         self.config = self.load_config()
 
         # Work directories

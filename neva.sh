@@ -2,7 +2,7 @@
 # ==============================================================================
 # NEVA Custom ROM Builder & Android 17 Porting Tool
 # Target: Samsung Galaxy Z Fold 3 (SM-F926B)
-# Donor : Samsung Galaxy Z Fold 5 (SM-F946B) - Android 17 / One UI 9
+# Donor : Google Pixel Fold (felix) - Android 17
 # ==============================================================================
 
 set -e
@@ -19,8 +19,8 @@ show_banner() {
  | |\  | |____   \  / ____ \   
  |_| \_|______|   \/_/    \_\  
 ==========================================================
- Android 17 Porting Engine: Fold 5 -> Fold 3 (SM-F926B)
- One UI 9 Port Builder with Debloat & Knox Bypass
+ Android 17 Porting Engine: Pixel Fold -> Fold 3 (SM-F926B)
+ Pixel Android 17 Port Builder with Linux 5.4 Adaptation
 ==========================================================
 EOF
 }
