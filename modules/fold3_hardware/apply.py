@@ -497,11 +497,13 @@ def inject_fold3_32bit_runtime(sys_root: Path, vendor_root: Path, preserve_dir: 
         logger.success("  [-] Symlinked /system/bin/linker -> /system/bin/bootstrap/linker")
 
     # 3. Copy /system/lib/*.so and /system/lib/bootstrap/*.so (32-bit Bionic + LLNDK)
+    # Must overwrite Pixel A17's 32-bit libs (e.g. liblog.so/libc++.so) so Fold 3's
+    # 32-bit VNDK v30 vendor HALs (audio, c2, omx, widevine) link without symbol mismatches.
     copied_libs = 0
     for rel_sub in ("lib", "lib/bootstrap"):
         src_dir = lib32_sys / rel_sub
         if src_dir.exists():
-            copied_libs += copy_tree_merge(src_dir, android_sys / rel_sub, overwrite=False)
+            copied_libs += copy_tree_merge(src_dir, android_sys / rel_sub, overwrite=True)
     if copied_libs:
         logger.success(f"  [-] Injected {copied_libs} Fold 3 32-bit Bionic/LLNDK libraries into /system/lib")
 
