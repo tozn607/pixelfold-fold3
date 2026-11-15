@@ -633,6 +633,18 @@ def apply(context):
         (vendor_disp_dir / f"display_port_{port}.xml").write_text(disp_120hz_xml, encoding="utf-8")
     logger.success("  [-] Configured 120Hz defaultRefreshRate/defaultPeakRefreshRate in vendor/etc/displayconfig/display_port_130/131.xml")
 
+    # 2c. Expose android.hardware.fingerprint feature so SystemServer starts FingerprintService
+    fp_perm = vendor_root / "etc" / "permissions" / "android.hardware.fingerprint.xml"
+    fp_perm.parent.mkdir(parents=True, exist_ok=True)
+    fp_perm.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<permissions>\n"
+        '    <feature name="android.hardware.fingerprint" />\n'
+        "</permissions>\n",
+        encoding="utf-8",
+    )
+    logger.success("  [-] Added vendor/etc/permissions/android.hardware.fingerprint.xml")
+
     base_dir = Path(context["base_dir"])
     overlay_src_dir = base_dir / "assets" / "overlays"
     overlay_files = [
