@@ -35,8 +35,6 @@
       "product/priv-app/PixelCameraServices*",
       "system_ext/app/PersistentBackgroundCameraServices*",
       "system_ext/priv-app/PersistentBackgroundCameraServices*",
-      "product/app/GoogleCamera*",
-      "product/priv-app/GoogleCamera*",
       "product/overlay/PixelDisplayService__*__auto_generated_rro_product.apk",
       "product/overlay/ShannonIms__*__auto_generated_rro_product.apk",
       "system_ext/etc/init/vendor.google.whitechapel.audio.hal.parserservice.rc",
