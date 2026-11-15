@@ -33,6 +33,8 @@
       "system_ext/app/com.qualcomm.qti.services.secureui*",
       "product/app/PixelCameraServices*",
       "product/priv-app/PixelCameraServices*",
+      "system_ext/app/PersistentBackgroundCameraServices*",
+      "system_ext/priv-app/PersistentBackgroundCameraServices*",
       "product/app/GoogleCamera*",
       "product/priv-app/GoogleCamera*",
       "product/overlay/PixelDisplayService__*__auto_generated_rro_product.apk",
