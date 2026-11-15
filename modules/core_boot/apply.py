@@ -965,6 +965,39 @@ rt_tgsigqueueinfo: 1
                         f.write(lnd_data)
             logger.success(f"  [-] Injected standalone {lib_f.name} into /system/lib64 for netd linkage")
 
+    # Override stale bin/tethering_libs/libnetd_resolv.so with Android 17 donor's
+    # libnetd_resolv.so from com.google.android.tethering.apex (implements IDnsResolver::getUnstableInterface)
+    tethering_capex = sys_root / "system/apex/com.google.android.tethering.apex"
+    if not tethering_capex.exists():
+        tethering_capex = sys_root / "system/apex/com.google.android.tethering_compressed.apex"
+    sevenzip_bin = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
+    if tethering_capex.exists() and sevenzip_bin:
+        tmpdir_resolv = Path(tempfile.mkdtemp(prefix="neva_resolv_"))
+        try:
+            with zipfile.ZipFile(tethering_capex) as z:
+                if "original_apex" in z.namelist():
+                    inner_path = tmpdir_resolv / "original.apex"
+                    inner_path.write_bytes(z.read("original_apex"))
+                    with zipfile.ZipFile(inner_path) as z2:
+                        payload = z2.read("apex_payload.img")
+                else:
+                    payload = z.read("apex_payload.img")
+            payload_path = tmpdir_resolv / "apex_payload.img"
+            payload_path.write_bytes(payload)
+            outdir = tmpdir_resolv / "ext"
+            res = subprocess.run(
+                [str(sevenzip_bin), "x", "-y", str(payload_path), "lib64/libnetd_resolv.so", f"-o{outdir}"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            cand = outdir / "lib64" / "libnetd_resolv.so"
+            if res.returncode in (0, 1) and cand.exists():
+                dest = sys_root / "system/lib64/libnetd_resolv.so"
+                shutil.copy2(cand, dest)
+                dest.chmod(0o644)
+                logger.success("  [-] Installed donor Android 17 libnetd_resolv.so from com.google.android.tethering.apex into /system/lib64")
+        finally:
+            shutil.rmtree(tmpdir_resolv, ignore_errors=True)
+
     # Patch dnsmasq binary: replace default pidfile /var/run/dnsmasq.pid with /dev/dnsmasq.pid
     dnsmasq_bin = sys_root / "system/bin/dnsmasq"
     if dnsmasq_bin.exists():
