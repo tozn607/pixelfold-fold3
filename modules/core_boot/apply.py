@@ -922,7 +922,36 @@ rt_tgsigqueueinfo: 1
         with open(plat_cil, "w", encoding="utf-8") as f:
             f.write(cil_content)
 
+    # Ensure Samsung Fold 3 SAR rootfs mountpoints exist as real directories
+    rootfs_mountpoints = [
+        "cache", "efs", "sec_efs", "spu", "keyrefuge",
+        "carrier", "prism", "optics", "omr", "persist",
+    ]
+    created_mps = []
+    for mp_name in rootfs_mountpoints:
+        mp = sys_root / mp_name
+        if mp.is_symlink():
+            mp.unlink()
+        if not mp.exists():
+            mp.mkdir(parents=True, exist_ok=True)
+            mp.chmod(0o755)
+            created_mps.append(f"/{mp_name}")
+    if created_mps:
+        logger.success(f"  [-] Created SAR rootfs mountpoint directories: {', '.join(created_mps)}")
+
     # Resolve duplicate context definitions between Android 17 and Android 15 vendor
+    extra_rootfs_contexts = [
+        ("/cache(/.*)?", "u:object_r:cache_file:s0"),
+        ("/efs(/.*)?", "u:object_r:efs_file:s0"),
+        ("/sec_efs(/.*)?", "u:object_r:efs_file:s0"),
+        ("/spu(/.*)?", "u:object_r:rootfs:s0"),
+        ("/keyrefuge(/.*)?", "u:object_r:rootfs:s0"),
+        ("/carrier(/.*)?", "u:object_r:rootfs:s0"),
+        ("/prism(/.*)?", "u:object_r:rootfs:s0"),
+        ("/optics(/.*)?", "u:object_r:rootfs:s0"),
+        ("/omr(/.*)?", "u:object_r:rootfs:s0"),
+        ("/persist(/.*)?", "u:object_r:mnt_vendor_file:s0"),
+    ]
     for plat_fc in [
         sys_root / "system/etc/selinux/plat_file_contexts",
         sys_root / "system_ext/etc/selinux/system_ext_file_contexts",
@@ -936,6 +965,10 @@ rt_tgsigqueueinfo: 1
                 fc_data += "\n/dev/ion u:object_r:ion_device:s0\n/dev/qseecom u:object_r:ion_device:s0\n"
             if "/var" not in fc_data and "plat_file_contexts" in plat_fc.name:
                 fc_data += "\n/var u:object_r:rootfs:s0\n/(system|system/system)/var u:object_r:system_file:s0\n"
+            if "plat_file_contexts" in plat_fc.name:
+                for pat, ctx in extra_rootfs_contexts:
+                    if not re.search(rf"^{re.escape(pat)}\s+", fc_data, flags=re.MULTILINE):
+                        fc_data += f"\n{pat} {ctx}\n"
             with open(plat_fc, "w", encoding="utf-8") as f:
                 f.write(fc_data)
 
