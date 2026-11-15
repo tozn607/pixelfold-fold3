@@ -285,6 +285,37 @@ def patch_netd_54_compat(netd_path, logger):
     return changed
 
 
+def patch_libbinder_54_compat(libbinder_path, logger):
+    """Return OK (0) instead of INVALID_OPERATION (-38) for binder freeze notifications on Linux 5.4."""
+    path = Path(libbinder_path)
+    if not path.exists():
+        return False
+    data = bytearray(path.read_bytes())
+    changed = False
+
+    # 1. IPCThreadState::requestFreezeNotification fallback: mov w0, #-38; b ...; mov w0, #2
+    req_orig = bytes.fromhex("a0048012f4ffff1740008052")
+    req_new = bytes.fromhex("00008052f4ffff1740008052")
+    if data.count(req_orig) == 1:
+        off = data.find(req_orig)
+        data[off:off + len(req_orig)] = req_new
+        changed = True
+        logger.success(f"  [-] Patched {path.name} requestFreezeNotification(-38 -> 0) at {hex(off)}")
+
+    # 2. IPCThreadState::clearFreezeNotification fallback: mov w0, #-38; ldr x8, [x21, #0x28]; ldur x9, [x29, #-8]
+    clr_orig = bytes.fromhex("a0048012a81640f9a9835ff8")
+    clr_new = bytes.fromhex("00008052a81640f9a9835ff8")
+    if data.count(clr_orig) == 1:
+        off = data.find(clr_orig)
+        data[off:off + len(clr_orig)] = clr_new
+        changed = True
+        logger.success(f"  [-] Patched {path.name} clearFreezeNotification(-38 -> 0) at {hex(off)}")
+
+    if changed:
+        path.write_bytes(data)
+    return changed
+
+
 def build_ringbuf_shim_lib(capex, bin_dir, logger):
     """Extract libservice-connectivity.so from tethering APEX and dynamically patch for Linux 5.4."""
     sevenzip_bin = shutil.which("7z") or shutil.which("7zz") or shutil.which("7za")
@@ -861,6 +892,8 @@ rt_tgsigqueueinfo: 1
             qti_pol_text += extra_syscalls
             qti_c2_pol.write_text(qti_pol_text, encoding="utf-8")
             logger.success("  [-] Patched codec2.vendor.base-arm.policy: allowed debuggerd/bionic syscalls")
+
+    patch_libbinder_54_compat(sys_root / "system/lib64/libbinder.so", logger)
 
     # Patch netd.rc
     netd_rc = sys_root / "system/etc/init/netd.rc"
