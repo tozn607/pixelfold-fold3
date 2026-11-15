@@ -24,6 +24,7 @@ import shutil
 import glob
 import re
 import struct
+import mmap
 import hashlib
 import zlib
 import subprocess
@@ -928,6 +929,7 @@ class PortEngine:
                 or "Build completed." in (res.stderr or "")
             )
             if built and out_img.exists() and out_img.stat().st_size > 0:
+                self.fix_erofs_cross_block_symlinks(out_img)
                 if self.verify_erofs_image(out_img):
                     if res.returncode != 0:
                         Logger.warn(
@@ -951,6 +953,160 @@ class PortEngine:
 
         sz_mb = out_img.stat().st_size / (1024**2)
         Logger.success(f"Repacked {part_name}.img successfully ({sz_mb:.1f} MB in {time.time() - t0:.1f}s)")
+
+    @staticmethod
+    def _erofs_crc32c(data):
+        crc = 0xFFFFFFFF
+        for b in data:
+            crc ^= b
+            for _ in range(8):
+                crc = (crc >> 1) ^ (0x82F63B78 if (crc & 1) else 0)
+        return crc
+
+    def fix_erofs_cross_block_symlinks(self, img_path):
+        """
+        Convert EROFS_INODE_FLAT_INLINE symlinks whose inline data crosses a 4KB block boundary
+        from the start of their inode into EROFS_INODE_FLAT_PLAIN symlinks with dedicated data
+        blocks. Linux 5.4's erofs_fill_symlink() rejects inline symlinks whenever
+        (inode_offset % 4096) + inode_isize + xattr_isize + i_size > 4096.
+        """
+        EROFS_SUPER_MAGIC_V1 = 0xE0F5E1E2
+        EROFS_FEATURE_COMPAT_SB_CHKSUM = 0x1
+        EROFS_INODE_FLAT_PLAIN = 0
+        EROFS_INODE_FLAT_INLINE = 2
+        S_IFLNK = 0o120000
+        S_IFDIR = 0o040000
+        BLKSZ = 4096
+
+        bad_symlinks = []
+        with open(img_path, "r+b") as f:
+            file_size = f.seek(0, os.SEEK_END)
+            if file_size < BLKSZ:
+                return 0
+
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                magic = struct.unpack_from("<I", mm, 0x400)[0]
+                if magic != EROFS_SUPER_MAGIC_V1:
+                    return 0
+
+                feature_compat = struct.unpack_from("<I", mm, 0x408)[0]
+                blkszbits = mm[0x40C]
+                if (1 << blkszbits) != BLKSZ:
+                    return 0
+
+                root_nid = struct.unpack_from("<H", mm, 0x40E)[0]
+                meta_blkaddr = struct.unpack_from("<I", mm, 0x428)[0]
+                meta_base = meta_blkaddr * BLKSZ
+
+                visited = set()
+                stack = [(root_nid, "")]
+                while stack:
+                    nid, path = stack.pop()
+                    if nid in visited:
+                        continue
+                    visited.add(nid)
+
+                    off = meta_base + nid * 32
+                    if off < 0 or off + 32 > file_size:
+                        Logger.warn(f"EROFS walk hit out-of-bounds inode nid={nid} in {img_path.name}; skipping fixup.")
+                        return 0
+
+                    i_format, i_xattr_icount, i_mode = struct.unpack_from("<HHH", mm, off)
+                    ver = i_format & 1
+                    datalayout = (i_format >> 1) & 0x7
+                    isize = 64 if ver == 1 else 32
+                    if off + isize > file_size:
+                        Logger.warn(f"EROFS walk hit truncated extended inode nid={nid} in {img_path.name}; skipping fixup.")
+                        return 0
+
+                    xattr_isize = 0 if i_xattr_icount == 0 else 12 + (i_xattr_icount - 1) * 4
+                    i_size = struct.unpack_from("<Q" if ver == 1 else "<I", mm, off + 8)[0]
+                    i_u = struct.unpack_from("<I", mm, off + 16)[0]
+                    ftype = i_mode & 0o170000
+
+                    if ftype == S_IFLNK and datalayout == EROFS_INODE_FLAT_INLINE:
+                        if (off % BLKSZ) + isize + xattr_isize + i_size > BLKSZ:
+                            t_off = off + isize + xattr_isize
+                            if 0 < i_size < BLKSZ and t_off + i_size <= file_size:
+                                target = bytes(mm[t_off : t_off + i_size])
+                                bad_symlinks.append((nid, path or "/", off, isize, xattr_isize, i_format, i_size, target))
+                    elif ftype == S_IFDIR and datalayout in (EROFS_INODE_FLAT_PLAIN, EROFS_INODE_FLAT_INLINE):
+                        dir_data = bytearray()
+                        full_blks = i_size // BLKSZ
+                        rem = i_size % BLKSZ
+                        for b in range(full_blks):
+                            b_off = (i_u + b) * BLKSZ
+                            if b_off + BLKSZ > file_size:
+                                return 0
+                            dir_data.extend(mm[b_off : b_off + BLKSZ])
+                        if rem > 0:
+                            t_off = (off + isize + xattr_isize) if datalayout == EROFS_INODE_FLAT_INLINE else ((i_u + full_blks) * BLKSZ)
+                            if t_off + rem > file_size:
+                                return 0
+                            dir_data.extend(mm[t_off : t_off + rem])
+
+                        pos = 0
+                        while pos < len(dir_data):
+                            blk = dir_data[pos : min(pos + BLKSZ, len(dir_data))]
+                            pos += BLKSZ
+                            if len(blk) < 12:
+                                break
+                            first_nameoff = struct.unpack_from("<H", blk, 8)[0]
+                            n_ents = first_nameoff // 12
+                            if n_ents == 0 or first_nameoff > len(blk):
+                                continue
+                            for idx in range(n_ents):
+                                e_nid, e_nameoff, _ = struct.unpack_from("<QHB", blk, idx * 12)
+                                end_nameoff = struct.unpack_from("<H", blk, (idx + 1) * 12 + 8)[0] if idx + 1 < n_ents else len(blk)
+                                if e_nameoff > end_nameoff or end_nameoff > len(blk):
+                                    continue
+                                name = blk[e_nameoff:end_nameoff].rstrip(b"\x00").decode("utf-8", "replace")
+                                if name and name not in (".", "..") and e_nid not in visited:
+                                    stack.append((e_nid, f"{path}/{name}"))
+
+            if not bad_symlinks:
+                return 0
+
+            cur_size = f.seek(0, os.SEEK_END)
+            if cur_size % BLKSZ != 0:
+                pad = BLKSZ - (cur_size % BLKSZ)
+                f.write(b"\x00" * pad)
+                cur_size += pad
+
+            for nid, path, off, isize, xattr_isize, i_format, i_size, target_bytes in bad_symlinks:
+                new_blkaddr = cur_size // BLKSZ
+                f.seek(cur_size)
+                f.write(target_bytes + b"\x00" * (BLKSZ - len(target_bytes)))
+                cur_size += BLKSZ
+
+                new_i_format = (i_format & ~(0x7 << 1)) | (EROFS_INODE_FLAT_PLAIN << 1)
+                f.seek(off)
+                f.write(struct.pack("<H", new_i_format))
+                f.seek(off + 16)
+                f.write(struct.pack("<I", new_blkaddr))
+                f.seek(off + isize + xattr_isize)
+                f.write(b"\x00" * i_size)
+
+            f.flush()
+            new_total_blocks = f.seek(0, os.SEEK_END) // BLKSZ
+            f.seek(0)
+            blk0 = bytearray(f.read(BLKSZ))
+            struct.pack_into("<I", blk0, 0x424, new_total_blocks)
+            if feature_compat & EROFS_FEATURE_COMPAT_SB_CHKSUM:
+                struct.pack_into("<I", blk0, 0x404, 0)
+                sb_crc = PortEngine._erofs_crc32c(blk0[0x400:BLKSZ])
+                struct.pack_into("<I", blk0, 0x404, sb_crc)
+            f.seek(0)
+            f.write(blk0)
+            f.flush()
+
+        Logger.info(
+            f"  [-] Converted {len(bad_symlinks)} cross-block inline symlink(s) to flat-plain "
+            f"in {img_path.name} (Linux 5.4 compat)"
+        )
+        for nid, path, _, _, _, _, _, target_bytes in bad_symlinks:
+            Logger.info(f"      nid={nid} {path} -> {target_bytes.decode('utf-8', 'replace')}")
+        return len(bad_symlinks)
 
     def verify_erofs_image(self, img_path):
         """Validate an EROFS image with fsck.erofs. Returns True only when it is consistent."""
